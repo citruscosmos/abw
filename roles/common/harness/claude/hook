@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Claude Code's side of the hooks of a work. It reads what Claude Code sends on stdin, asks the
+# common scripts (roles/common/plugins/), and answers in the form Claude Code wants. What is
+# checked and said is the same for every harness; only this translation is Claude Code's.
+#   hook start   SessionStart: the state of the work and the instructions, as additionalContext
+#   hook guard   PreToolUse (Edit|Write|MultiEdit|NotebookEdit): deny a path that may not be written
+#   hook stop    Stop: what is left undone, as additionalContext; and, when the conversation was
+#                last saved more than WS_SAVE_INTERVAL seconds ago (default 1800, 0 = never), a
+#                save in the background, so that a session kept open for days is not read old
+#   hook save    SessionEnd / PreCompact: save a redacted copy of the conversation. In the
+#                background too: a large one takes longer than Claude Code waits for a hook.
+#                (WS_SAVE_WAIT=1: the hook waits for it.) What a save did not get to is saved by
+#                scripts/ws close, retro and run (save-transcript.sh --pending).
+# Always exits 0.
+ev=${1:-}
+input=$(cat 2>/dev/null)
+. "$(cd -P "$(dirname "$0")" && pwd)/../hooklib.sh"
+emit() { json_of hookSpecificOutput.hookEventName "$1" "hookSpecificOutput.$2" "$3" ${4:+"hookSpecificOutput.$4" "$5"}; }
+
+proj=${CLAUDE_PROJECT_DIR:-$(jget cwd)}
+proj=${proj:-$(pwd)}
+export WS_PROJECT_DIR=$proj
+
+case $ev in
+  start)
+    "$plug/hooks/save-transcript.sh" --note "$(jget session_id)" "$(jget transcript_path)"
+    msg=$(WS_SESSION_ID=$(jget session_id) WS_TRANSCRIPT=$(jget transcript_path) "$plug/session-context" "$proj")
+    [ -n "$msg" ] && emit SessionStart additionalContext "$msg" ;;
+  guard)
+    file=$(jget tool_input.file_path tool_input.notebook_path)
+    [ -n "$file" ] || exit 0
+    why=$("$plug/hooks/guard-paths.sh" --check "$file" 2>&1 >/dev/null) || emit PreToolUse permissionDecision deny permissionDecisionReason "$why" ;;
+  stop)
+    [ "$(jget stop_hook_active)" = true ] && exit 0
+    sid=$(jget session_id); tp=$(jget transcript_path); every=${WS_SAVE_INTERVAL:-1800}
+    case $every in ''|*[!0-9]*) every=1800 ;; esac
+    if [ "$every" -gt 0 ] && [ -n "$sid" ] && [ -f "$tp" ]; then
+      last=$(ls -t "$proj"/.ai/sessions/*_"$sid".* 2>/dev/null | head -n 1)
+      if [ -z "$last" ] || [ -n "$(find "$last" -mmin +$(( (every + 59) / 60 )) 2>/dev/null)" ]; then
+        WS_SAVE_TRY=1 detach "$plug/hooks/save-transcript.sh" "$sid" "$tp"
+      fi
+    fi
+    msg=$("$plug/work-state" stop "$proj" 2>/dev/null)
+    [ -n "$msg" ] && emit Stop additionalContext "$msg" ;;
+  save)
+    sid=$(jget session_id); tp=$(jget transcript_path)
+    "$plug/hooks/save-transcript.sh" --note "$sid" "$tp"   # before it is left to itself
+    if [ "${WS_SAVE_WAIT:-}" = 1 ] || ! detach "$plug/hooks/save-transcript.sh" "$sid" "$tp"; then
+      "$plug/hooks/save-transcript.sh" "$sid" "$tp" >/dev/null
+    fi ;;
+esac
+exit 0

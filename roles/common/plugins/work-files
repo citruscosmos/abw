@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Move and delete files of a work, for a session that may not run mv and rm (a session with
+# nobody present, scripts/ws run): only regular files, and only where such a session may write
+# (hooks/guard-paths.sh decides, as it does for the editing tools).
+#   work-files mv <from> <to>     <to> is a path that does not exist yet
+#   work-files rm <file>...
+here=$(cd -P "$(dirname "$0")" 2>/dev/null && pwd -P)
+fail() { echo "work-files: $*" >&2; exit 1; }
+# the work folder: where the harness says, or the folder above that has the links of a work
+proj=${WS_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-}}
+if [ -z "$proj" ]; then
+  proj=$(pwd)
+  while [ "$proj" != / ] && ! { [ -d "$proj/.ai" ] && [ -L "$proj/.roles/common" ]; }; do proj=$(dirname "$proj"); done
+  [ "$proj" != / ] || fail "作業フォルダの中で実行してください"
+fi
+may() { WS_UNATTENDED=1 WS_PROJECT_DIR=$proj "$here/hooks/guard-paths.sh" --check "$1" || exit 1; }
+file() { [ -f "$1" ] && [ ! -L "$1" ] || fail "ファイルではありません（フォルダとリンクは扱いません）: $1"; }
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case $cmd in
+  mv)
+    [ $# -eq 2 ] || fail "使い方: work-files mv <from> <to>"
+    file "$1"
+    [ ! -e "$2" ] && [ ! -L "$2" ] || fail "移動先がすでにあります: $2"
+    may "$1"; may "$2"
+    mkdir -p "$(dirname "$2")" && mv -- "$1" "$2" ;;
+  rm)
+    [ $# -gt 0 ] || fail "使い方: work-files rm <file>..."
+    for f in "$@"; do file "$f"; may "$f"; done
+    rm -- "$@" ;;
+  *) fail "使い方: work-files mv <from> <to> | work-files rm <file>..." ;;
+esac

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Which conversation a running `agy` has open (contract: harness/README.md, "session").
+# Antigravity keeps the conversation's own files open, with the id as their name (seen with the
+# version in harness.conf and later).
+. "$(cd -P "$(dirname "$0")" && pwd)/../hooklib.sh"
+pid=$1; shift
+for a in "$@"; do case $a in -p|--print|--prompt) exit 1 ;; esac; done
+case ${1:-} in ''|-*) ;; *) exit 1 ;; esac   # a command such as `agy conversations`
+if files=$(proc_files "$pid"); then
+  id=$(printf '%s\n' "$files" | sed -n -e 's|.*/presence/\([A-Za-z0-9-]*\)\.lock$|\1|p' | head -n 1)
+  [ -n "$id" ] || id=$(printf '%s\n' "$files" | sed -n 's|.*/conversations/\([A-Za-z0-9-]*\)\.db$|\1|p' | head -n 1)
+  told=$(told_conversation "--conversation -r --resume" "-c --continue" "$@")
+  id=${id:-${told:-new}}
+else
+  id=-
+fi
+printf '%s\t%s\t-\n' "$id" "$(proc_folder "$pid")"

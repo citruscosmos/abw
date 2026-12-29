@@ -1,0 +1,1 @@
+{"artifactDirectoryPath": "@ARTIFACTS@", "conversationId": "00000000-0000-4000-8000-000000000001", "cwd": "@WORK@", "hookEventName": "SessionStart", "lastUserInput": "the request", "modelName": "gemini-3.8-flash-high", "transcriptPath": "@TRANSCRIPT@", "workspacePaths": ["@WORK@"]}

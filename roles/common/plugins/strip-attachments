@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# strip-attachments <in> <out> : replace embedded binary payloads (images, PDFs and other
+# attachments, stored as long base64 strings) with REMOVED:base64:<length>.
+# Works on the raw text, so every other byte of the file stays as it was.
+# WS_TRANSCRIPT_BASE64_MIN overrides the shortest run that is removed (default 2000 characters).
+[ $# -eq 2 ] || { echo "usage: strip-attachments <in> <out>" >&2; exit 1; }
+exec python3 -I - "$@" <<'PY'
+import os, re, sys
+
+src, dst = sys.argv[1:3]
+n = int(os.environ.get("WS_TRANSCRIPT_BASE64_MIN") or 2000)
+if n < 16:
+    sys.exit("strip-attachments: invalid minimum length")
+pat = re.compile(rb"(?:data:[A-Za-z0-9.+/-]+;base64,)?[A-Za-z0-9+/]{%d,}={0,2}" % n)
+removed = 0
+
+def repl(m):
+    global removed
+    removed += 1
+    return b"REMOVED:base64:%d" % len(m.group(0))
+
+tmp = dst + ".tmp"
+with open(src, "rb") as f, open(tmp, "wb") as out:
+    for line in f:
+        out.write(pat.sub(repl, line))
+os.replace(tmp, dst)
+if removed:
+    sys.stderr.write("strip-attachments: removed %d payload(s)\n" % removed)
+PY

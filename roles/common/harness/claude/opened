@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# After `claude` was started again in tmux: waits until it can be used, and until it can be
+# reached from other devices when it was before (contract: harness/README.md, "opened").
+# usage: opened <tmux pane> <folder> <remote: yes or -> <environment's folder>
+#
+# Claude Code asks "Allow external CLAUDE.md file imports?" for a work, whose AGENTS.md takes in
+# the environment's roles/, and waits there without turning Remote Control on. That is answered
+# with yes (the user's decision, 2026-12-29) when what the work takes in is only its own files
+# and the environment's roles/ and knowledge/. Any other question is the user's.
+. "$(cd -P "$(dirname "$0")" && pwd)/../hooklib.sh"
+pane=$1 dir=$2 remote=$3 root=$4
+
+# The files a work takes in from elsewhere than itself and the environment, one per line.
+foreign_imports() {
+  python3 -I - "$dir" "$root" <<'PY'
+import os, re, sys
+work, root = (os.path.realpath(p) for p in sys.argv[1:3])
+own = [work, os.path.join(root, "roles"), os.path.join(root, "knowledge")]
+todo = [os.path.join(work, f) for f in ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md")]
+for d, _, fs in os.walk(os.path.join(work, ".claude", "rules")):
+    todo += [os.path.join(d, f) for f in fs if f.endswith(".md")]
+seen = set()
+while todo:
+    f = os.path.realpath(todo.pop())
+    if f in seen or not os.path.isfile(f):
+        continue
+    seen.add(f)
+    if not any(f.startswith(o + os.sep) for o in own):
+        print(f)
+        continue
+    text = open(f, encoding="utf-8", errors="replace").read()
+    text = re.sub(r"```.*?```|`[^`\n]*`", "", text, flags=re.S)
+    for p in re.findall(r"(?:^|(?<=\s))@([^\s]+)", text):
+        todo.append(os.path.join(os.path.dirname(f), os.path.expanduser(p)))
+PY
+}
+
+pid=$(tmux display-message -p -t "$pane" '#{pane_pid}' 2>/dev/null)
+quiet=0 end=$((SECONDS + ${WS_OPENED_WAIT:-60}))
+while [ "$SECONDS" -lt "$end" ]; do
+  screen=$(tmux capture-pane -p -t "$pane" 2>/dev/null) || { echo "すぐに終わりました"; exit 1; }
+  case $screen in
+    *"Allow external CLAUDE.md file imports?"*)
+      quiet=0
+      if [ ! -d "$dir/.ai" ] || [ ! -e "$dir/.roles/common" ] || ! out=$(foreign_imports) || [ -n "$out" ]; then
+        echo "作業と環境の外のファイルを読み込んでよいかの確認で止まっています${out:+: $(echo $out)}"; exit 1
+      fi
+      # the arrow stands at the answer Enter gives
+      if printf '%s\n' "$screen" | grep -q '❯.*Yes, allow external imports'; then tmux send-keys -t "$pane" Enter
+      else tmux send-keys -t "$pane" Down; fi ;;
+    *"Trust this folder?"*|*"Is this a project you created"*)
+      echo "フォルダを信頼するかの確認で止まっています"; exit 1 ;;
+    *[![:space:]]*)
+      if [ "$remote" = yes ]; then
+        input=$(cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions/$pid.json" 2>/dev/null)
+        id=$(jget bridgeSessionId | tr -cd 'A-Za-z0-9_-')
+        [ -z "$id" ] || { echo "https://claude.ai/code/$id"; exit 0; }
+      else
+        quiet=$((quiet + 1)); [ "$quiet" -lt 3 ] || exit 0
+      fi ;;
+  esac
+  sleep 0.7
+done
+[ "$remote" != yes ] || echo "Remote Control が有効になっていません"
+exit 1

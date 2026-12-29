@@ -1,0 +1,7 @@
+{
+  "abw": {
+    "SessionStart": [
+      { "type": "command", "command": "d=$PWD; while [ \"$d\" != / ] && [ ! -x \"$d/roles/common/harness/antigravity/hook\" ]; do d=$(dirname \"$d\"); done; \"$d/roles/common/harness/antigravity/hook\" status", "timeout": 20 }
+    ]
+  }
+}

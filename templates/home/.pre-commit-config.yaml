@@ -1,0 +1,11 @@
+# 作業の置き場のリポジトリ（scripts/ws new --in-repo の作業を持つ）のコミット時の検査
+# 許可リストは、このリポジトリの直下の .gitleaks.toml（なければ gitleaks の標準の規則）
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks-staged
+        name: gitleaks (staged)
+        language: system
+        pass_filenames: false
+        always_run: true
+        entry: bash -c 'command -v gitleaks >/dev/null 2>&1 || { echo "gitleaks が見つかりません。インストールしてからコミットしてください。" >&2; exit 1; }; if [ -f .gitleaks.toml ]; then set -- --config .gitleaks.toml; fi; gitleaks git --pre-commit --staged --redact "$@"' --

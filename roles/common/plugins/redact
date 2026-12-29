@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# redact <in> <out> : mask secrets found by gitleaks as REDACTED:<RuleID>.
+# Never writes unredacted content to <out>.
+set -u
+
+fail() { echo "redact: $*" >&2; exit 1; }
+
+[ $# -eq 2 ] || fail "usage: redact <in> <out>"
+in=$1
+out=$2
+[ -f "$in" ] || fail "input not found: $in"
+command -v gitleaks >/dev/null 2>&1 || fail "gitleaks not found"
+command -v python3 >/dev/null 2>&1 || fail "python3 not found"
+
+# Portable symlink resolution of this script
+p=${BASH_SOURCE[0]}
+while [ -L "$p" ]; do
+  t=$(readlink "$p")
+  case $t in /*) p=$t ;; *) p=$(dirname "$p")/$t ;; esac
+done
+d=$(cd -P "$(dirname "$p")" && pwd -P)
+cfg=""
+while [ "$d" != "/" ]; do
+  if [ -f "$d/.gitleaks.toml" ]; then cfg=$d/.gitleaks.toml; break; fi
+  d=$(dirname "$d")
+done
+[ -n "$cfg" ] || fail ".gitleaks.toml not found"
+
+tmp=$(mktemp -d) || fail "mktemp failed"
+trap 'rm -rf "$tmp"' EXIT
+
+gitleaks dir "$in" --no-banner --report-format json --report-path "$tmp/report.json" \
+  --exit-code 0 --config "$cfg" >/dev/null 2>"$tmp/err" \
+  || fail "gitleaks failed: $(head -c 300 "$tmp/err")"
+[ -f "$tmp/report.json" ] || echo '[]' > "$tmp/report.json"
+
+python3 -I - "$in" "$tmp/report.json" "$tmp/out" <<'PY' || fail "masking failed"
+import json, sys
+src, report, dst = sys.argv[1:4]
+data = open(src, "rb").read().decode("utf-8", errors="surrogateescape")
+findings = json.load(open(report)) or []
+pairs = {}
+skipped = 0
+for f in findings:
+    s = f.get("Secret") or ""
+    # A very short "secret" (e.g. a stray bracket) would be replaced everywhere and break the file.
+    if 0 < len(s) < 4:
+        skipped += 1
+        continue
+    # a mask read as a value by a rule that looks at the context (-u REDACTED:<rule>) is not masked again
+    if "REDACTED" in s or "REMOVED:" in s:
+        continue
+    if s:
+        pairs[s] = "REDACTED:" + (f.get("RuleID") or "unknown")
+        esc = json.dumps(s)[1:-1]
+        if esc != s:
+            pairs.setdefault(esc, pairs[s])
+for s in sorted(pairs, key=len, reverse=True):
+    data = data.replace(s, pairs[s])
+
+def jsonl_ok(text):
+    for line in text.splitlines():
+        if line.strip():
+            try:
+                json.loads(line)
+            except ValueError:
+                return False
+    return True
+
+# If the input was valid JSON Lines, the output must still be: never write a broken file.
+orig = open(src, "rb").read().decode("utf-8", errors="surrogateescape")
+if jsonl_ok(orig) and not jsonl_ok(data):
+    sys.stderr.write("masking would break the JSON Lines structure\n")
+    sys.exit(1)
+if skipped:
+    sys.stderr.write("redact: skipped %d finding(s) shorter than 4 characters\n" % skipped)
+open(dst, "wb").write(data.encode("utf-8", errors="surrogateescape"))
+PY
+
+cat "$tmp/out" > "$out" || fail "cannot write output"

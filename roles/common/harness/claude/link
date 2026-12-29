@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Claude Code's part of `ws link`: the environment's roles/ and knowledge/ are where the work's
+# .roles and .knowledge links point, outside the work folder. Claude Code asks before each read
+# there (an interactive session stops at its first read of a role or of the knowledge), so they
+# are named as directories of the work, and changing them is denied (the work only reads them;
+# the environment's own sessions change them, so this is not in the user's settings). Written to
+# the work's .claude/settings.local.json (git-ignored: the paths are this PC's); other entries
+# there are kept, and entries for an environment that moved are replaced.
+#   link <work> [<instruction file>...]
+#   link --check <dir>    nothing to check in the environment's folder
+[ "${1:-}" = --check ] && exit 0
+work=${1:?usage: link <work> [<instruction file>...]}
+roles=$(cd -P "$work/.roles/common/.." 2>/dev/null && pwd -P) || exit 0
+know=$(cd -P "$work/.knowledge" 2>/dev/null && pwd -P) || know=""
+command -v python3 >/dev/null 2>&1 || { echo "警告: python3 がないため、$work/.claude/settings.local.json に roles/ と knowledge/ を足していません" >&2; exit 0; }
+mkdir -p "$work/.claude"
+python3 -I - "$work/.claude/settings.local.json" "$roles" "$know" <<'PY'
+import json, os, sys
+path, roles, know = sys.argv[1:4]
+dirs = [d for d in (roles, know) if d]
+try:
+    data = json.load(open(path, encoding="utf-8"))
+    if not isinstance(data, dict):
+        sys.exit(0)  # not ours to rewrite
+except FileNotFoundError:
+    data = {}
+except ValueError:
+    sys.stderr.write("警告: %s が JSON として読めないため、変えていません\n" % path)
+    sys.exit(0)
+perm = data.setdefault("permissions", {})
+
+def env_dir(d):
+    # roles/ or knowledge/ of an abw environment (a folder that has scripts/ws)
+    return os.path.basename(d) in ("roles", "knowledge") and os.path.isfile(os.path.join(os.path.dirname(d), "scripts", "ws"))
+
+def stale(d):
+    # an entry for roles/ or knowledge/ of an environment other than this one (it moved), or
+    # of one that is not there any more
+    return isinstance(d, str) and os.path.basename(d) in ("roles", "knowledge") and d not in dirs and \
+        (env_dir(d) or not os.path.exists(d))
+
+def rule_dir(r):
+    return r[len("Edit(/"):-len("/**)")] if isinstance(r, str) and r.startswith("Edit(//") and r.endswith("/**)") else None
+
+add = [d for d in perm.get("additionalDirectories", []) if not stale(d)]
+for d in dirs:
+    if d not in add:
+        add.append(d)
+perm["additionalDirectories"] = add
+rules = ["Edit(/" + d + "/**)" for d in dirs]
+deny = [r for r in perm.get("deny", []) if not (rule_dir(r) and stale(rule_dir(r)))]
+for r in rules:
+    if r not in deny:
+        deny.append(r)
+perm["deny"] = deny
+text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+try:
+    if open(path, encoding="utf-8").read() == text:
+        sys.exit(0)
+except FileNotFoundError:
+    pass
+open(path, "w", encoding="utf-8").write(text)
+PY
+exit 0

@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Codex's side of a run with nobody present (scripts/ws run). See roles/common/harness/README.md
+# for what each call is; what is Codex's own is this:
+#
+# Codex has one way to hold a session to what it may do: its sandbox (-s workspace-write). Every
+# command of the session runs inside it - it can read anything, write only in the work folder
+# and in the directories the run allows, and reach no network. Nothing runs outside: Codex takes
+# the rules that would let a command out (prefix_rule ... "allow") only from the user's own
+# folder or from the work, never for one invocation, and neither is the run's to use. So the
+# commands a role allows (unattended.allow, "run ...") are not handed to Codex.
+# Inside the sandbox .git cannot be written, so the session does not commit. It leaves its
+# changes and one line for the commit in .ai/commit-message; `run after` commits them when the
+# session has ended, and pushes where the run allows `git push`.
+# No settings file is read: not the user's (--ignore-user-config, --ignore-rules), and not the
+# work's (an untrusted project's .codex/ is skipped). The hooks are passed for this one
+# invocation, from the environment's roles/common.
+here=$(cd -P "$(dirname "$0")" && pwd)
+. "$here/../hooklib.sh"
+msgfile=.ai/commit-message
+
+# What `codex exec --json` printed (one event per line), in the form scripts/ws reads.
+result() { # file project-dir
+  python3 -I -c '
+import json, os, re, sys
+proj, phys, noted = sys.argv[2], sys.argv[3], sys.argv[4]
+sid, last, items, failed, den = "-", "", 0, False, []
+done = False
+def short(v):
+    v = str(v).replace(phys, "").replace(proj, "")
+    return re.sub(r"[\t\r\n]+", " ", v)[:120]
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(e, dict):
+        continue
+    t = e.get("type")
+    it = e.get("item") if isinstance(e.get("item"), dict) else {}
+    if t == "thread.started":
+        sid = e.get("thread_id") or "-"
+    elif t in ("turn.failed", "error"):
+        failed = True
+    elif t == "turn.completed":
+        done = True
+    elif t == "item.completed":
+        k = it.get("type")
+        if k == "agent_message":
+            last = it.get("text") or last
+        if k in ("agent_message", "command_execution", "file_change", "mcp_tool_call", "web_search"):
+            items += 1
+        if k == "command_execution" and it.get("status") == "declined":
+            den.append("Bash: " + short(it.get("command")))
+# what the sandbox and the guard stopped: the hooks of the run noted it (Codex does not list a
+# command the sandbox stopped among its events)
+try:
+    for line in open(noted, encoding="utf-8", errors="replace"):
+        if line.strip():
+            den.append(short(line.strip()))
+except OSError:
+    pass
+print("\t".join(str(v) for v in ("true" if failed or not done else "false", items, 0, 0, len(den), " ¦ ".join(den) or "-", sid)))
+print(last)
+' "$1" "$2/" "$(cd "$2" && pwd -P)/" "$(cd "$2" && git rev-parse --absolute-git-dir 2>/dev/null)/ws-run.denied" 2>/dev/null
+}
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case $cmd in
+  args)
+    # only the model is the user's to choose; the rest decides what the session may do
+    while [ $# -gt 0 ]; do
+      case $1 in
+        -m|--model) [ $# -ge 2 ] && shift ;;
+        --model=*) ;;
+        *) printf '%s\n' "$1"; exit 1 ;;
+      esac
+      shift
+    done ;;
+  ready)
+    command -v python3 >/dev/null 2>&1 || { echo "python3 が要ります（Codex の報告を読むため）"; exit 1; }
+    # the sandbox has to hold, or nothing keeps the session in the work folder
+    if out=$(cd "${TMPDIR:-/tmp}" && codex sandbox -- true 2>&1 </dev/null); then exit 0; fi
+    echo "Codex のサンドボックスが、この PC で動きません。無人のセッションを作業フォルダの中にとどめる仕組みなので、動かない PC では始めません。"
+    printf '%s\n' "$out" | sed 's/^/  codex: /' | head -5
+    if [ "$(uname -s)" = Linux ] && [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+      cat <<'FIX'
+この PC の OS（Ubuntu 23.10 以降など）は、権限のないユーザー名前空間を AppArmor で制限しています。
+Codex が使う bubblewrap（bwrap）にだけ許す設定を入れると動きます（管理者権限が要ります。Codex の公式の手順）:
+
+  sudo apt update
+  sudo apt install bubblewrap apparmor-profiles apparmor-utils
+  sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+  sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+
+入れたあと、`codex sandbox -- true` が何も言わずに終われば使えます。
+（制限そのものを外す `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` でも動きますが、
+ すべてのプログラムに及ぶので、上の方法を勧めます。）
+FIX
+    else
+      echo "Codex のサンドボックスの条件: https://developers.openai.com/codex/sandboxing （Linux は bubblewrap と、権限のないユーザー名前空間が要ります）"
+    fi
+    exit 1 ;;
+  notes)
+    cat <<NOTES
+- このセッションのコマンドは、すべて Codex のサンドボックスの中で動く。読むことはどこでもできる。書けるのは作業フォルダの中と、下の「作業フォルダの外で、ファイルを変更できる場所」だけ。ネットワークは使えない。下の「次のコマンド」の一覧は、このハーネスでは使われない（サンドボックスの外でコマンドを動かす方法がないため）。
+- .git には書けないので、コミットと push はこのセッションではできない（git add、git commit は失敗する。試さない）。変更は作業フォルダに置いたままにし、コミットに付ける説明を 1 行、$msgfile に書く。セッションが終わったあとに、実行の側がコミットする（push は、許されているときだけ）。session-end の手順のうち、コミット・push・会話記録の保存は行わず、それ以外（.ai/status.md、ログ、「作業中」の行）を済ませる。
+- ハーネスの設定（.codex/、.agents/、.claude/ など）、コミット時のフック、ロールへのリンク、input/ に置いてあったファイルは変えない。変わっていたら、この実行は異常終了になり、コミットされない。
+NOTES
+    [ -n "${WS_RUN_TOOLS:-}" ] && echo "- 「読むこと・編集のほかに使えるツール」は、このハーネスでは使えない。"
+    exit 0 ;;
+  session)
+    # the hooks of a work, with the scripts taken from the environment instead of through the work
+    hooks=$(WS_HOOK=$WS_ROLES_COMMON/harness/codex/hook python3 -I -c '
+import json, os, sys
+def toml(v):
+    if isinstance(v, dict): return "{" + ", ".join("%s = %s" % (k, toml(x)) for k, x in v.items()) + "}"
+    if isinstance(v, list): return "[" + ", ".join(toml(x) for x in v) + "]"
+    if isinstance(v, str): return json.dumps(v)
+    return str(v)
+for ev, groups in json.load(open(sys.argv[1]))["hooks"].items():
+    for g in groups:
+        for h in g["hooks"]:
+            h["command"] = json.dumps(os.environ["WS_HOOK"]) + " " + h["command"].rsplit(" ", 1)[1]
+    print("hooks.%s=%s" % (ev, toml(groups)))
+# and one more, for the record of the run: what the sandbox stopped
+print("hooks.PostToolUse=%s" % toml([{"hooks": [{"type": "command", "command": json.dumps(os.environ["WS_HOOK"]) + " tooled", "timeout": 30}]}]))
+' "$here/files/.codex/hooks.json") || exit 1
+    args=(exec --json -s workspace-write --ignore-user-config --ignore-rules --dangerously-bypass-hook-trust
+          -c 'approval_policy="never"' -c sandbox_workspace_write.network_access=false
+          # /tmp and $TMPDIR are outside the work folder too: Codex leaves them writable unless told
+          -c sandbox_workspace_write.exclude_slash_tmp=true -c sandbox_workspace_write.exclude_tmpdir_env_var=true)
+    while IFS= read -r a; do
+      [ -n "$a" ] && args+=(-c "$a")
+    done <<LIST
+$hooks
+LIST
+    while IFS= read -r a; do
+      [ -n "$a" ] && args+=(--add-dir "$a")
+    done <<LIST
+${WS_RUN_DIRS:-}
+LIST
+    # the work's settings are not read, so its model is passed; a conversation gone on with keeps its own
+    if [ -z "${WS_RUN_RESUME:-}${WS_RUN_FROM:-}" ] && ! names_model "$@"; then
+      m=$("$here/model" .) && [ -n "$m" ] && args+=(-m "$m")
+    fi
+    args+=("$@")
+    if [ -n "${WS_RUN_RESUME:-}" ]; then
+      args+=(resume "$WS_RUN_RESUME")
+    elif [ -n "${WS_RUN_FROM:-}" ]; then
+      args+=(fork "$WS_RUN_FROM")
+    fi
+    args+=("${WS_RUN_PROMPT:-}")
+    rm -f "$msgfile"
+    WS_RUN_DENIED=$(git rev-parse --absolute-git-dir 2>/dev/null)/ws-run.denied; export WS_RUN_DENIED
+    : > "$WS_RUN_DENIED" 2>/dev/null
+    unset WS_RUN_PROMPT WS_RUN_FROM WS_RUN_RESUME WS_RUN_CMDS WS_RUN_DIRS WS_RUN_TOOLS
+    exec codex "${args[@]}" ;;
+  result)
+    result "$1" "$2" ;;
+  after)
+    # the session could not commit: what it left is committed here, when nothing it may not
+    # change was changed
+    cd "$1" || exit 1
+    bad=$(git status --porcelain -- input 2>/dev/null | grep -v '^??' | sed 's/^...//')
+    if [ -n "$bad" ]; then
+      echo "input/ に置いてあったファイルが変わっています。コミットしていません:"
+      printf '%s\n' "$bad" | sed 's/^/  /'
+      exit 1
+    fi
+    msg=$(head -1 "$msgfile" 2>/dev/null | tr -d '\r' | cut -c1-200)
+    rm -f "$msgfile"
+    [ -n "$(git status --porcelain -- . ':(exclude).ai/sessions' ':(exclude).ai/runs.tsv' 2>/dev/null)" ] || exit 0
+    git add -A -- . ':(exclude).ai/sessions' ':(exclude).ai/runs.tsv' >/dev/null 2>&1
+    git commit -q -m "${msg:-Unattended session (Codex)}" 2>&1 || { echo "コミットできませんでした。"; exit 1; }
+    if [ "${WS_UNATTENDED_PUSH:-0}" = 1 ] && [ -n "$(git remote 2>/dev/null)" ]; then
+      git push -q 2>&1 || { echo "push できませんでした。"; exit 1; }
+    fi ;;
+  *) echo "usage: run args|ready|notes|session|result|after" >&2; exit 2 ;;
+esac

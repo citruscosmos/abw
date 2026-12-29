@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Antigravity's part of `scripts/ws link`: the skills. `agy` lists a skill only when its folder
+# and its SKILL.md are real files (it does not follow links), so each skill of the work
+# (.claude/skills/<name>, a link to a role's skill or the work's own) gets a small real folder
+# in .agent/skills/ that carries the name and the description and says where the text is.
+#   link <dir> [<instruction-file>...]   write what is missing or out of date, take away what
+#                                        has no skill any more (only folders this script made)
+#   link --check <dir>                   exit 1, naming them, when something would change
+# <dir> is a work folder or the environment's folder.
+check=""
+[ "${1:-}" = --check ] && { check=1; shift; }
+p=${1:-.}
+src=$p/.claude/skills
+dst=$p/.agent/skills
+mark='<!-- ws:skill-pointer -->'
+rc=0
+
+pointer() { # name -> the text of the pointer
+  awk -v name="$1" -v mark="$mark" '
+    NR == 1 && $0 == "---" { fm = 1; next }
+    fm && $0 == "---" { fm = 0; exit }
+    fm && /^description:/ { d = $0 }
+    END {
+      print "---"; print "name: " name; print (d == "" ? "description: " name : d); print "---"; print ""
+      print mark
+      print "このスキルの内容は `.claude/skills/" name "/SKILL.md` にあります。そのファイルを読んで、そのとおりに行ってください。"
+    }' "$src/$1/SKILL.md"
+}
+
+for s in "$src"/*/; do
+  s=${s%/}
+  [ -f "$s/SKILL.md" ] || continue
+  name=$(basename "$s")
+  want=$(pointer "$name")
+  f=$dst/$name/SKILL.md
+  if [ -f "$f" ] && [ ! -L "$f" ]; then
+    [ "$(cat "$f")" = "$want" ] && continue
+    # a folder a person made there is left as it is
+    grep -Fxq "$mark" "$f" || continue
+  fi
+  if [ -n "$check" ]; then echo ".agent/skills/$name"; rc=1; continue; fi
+  mkdir -p "$dst/$name" && printf '%s\n' "$want" > "$f" || rc=1
+done
+for d in "$dst"/*/; do
+  d=${d%/}
+  [ -f "$d/SKILL.md" ] && grep -Fxq "$mark" "$d/SKILL.md" || continue
+  [ -f "$src/$(basename "$d")/SKILL.md" ] && continue
+  if [ -n "$check" ]; then echo ".agent/skills/$(basename "$d")"; rc=1; continue; fi
+  rm -f "$d/SKILL.md"; rmdir "$d" 2>/dev/null
+done
+exit $rc

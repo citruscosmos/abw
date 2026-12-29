@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# OpenCode's side of a run with nobody present (scripts/ws run). See roles/common/harness/README.md
+# for what each call is; what is OpenCode's own is this:
+#
+# What the session may do is said in OpenCode's own rules (permissions), passed for this one
+# invocation in OPENCODE_CONFIG_CONTENT. Rules are read in order and the last that matches
+# decides; these come after the user's and the work's, so they decide: everything is denied,
+# then reading (anywhere), the web, skills, editing inside the work folder and in the
+# directories the run allows, and the shell commands the run allows - one command at a time,
+# without redirection. A rule that denies holds also against what the user once approved for
+# good. The shell has no sandbox in OpenCode, so a command is let through only as listed.
+# The session runs on a server of its own (--standalone): the background service keeps the
+# settings it was started with and would not see these.
+# The work's own OpenCode files are read (opencode.json for the instructions, the plugin for
+# the path check and for saving the conversation, the skills); scripts/ws run has checked the
+# links to the roles before, and compares what the harnesses keep in the work afterwards.
+here=$(cd -P "$(dirname "$0")" && pwd)
+denied_file() { printf '%s/ws-run.denied\n' "$(cd "$1" && git rev-parse --absolute-git-dir 2>/dev/null)"; }
+
+# What `opencode run --format json` printed (one event per line), in the form scripts/ws reads.
+result() { # file project-dir
+  python3 -I -c '
+import json, re, sys
+proj, phys, noted = sys.argv[2], sys.argv[3], sys.argv[4]
+sid, last, items, failed, den, cost, done = "-", "", 0, False, [], 0.0, False
+def short(v):
+    v = str(v).replace(phys, "").replace(proj, "")
+    return re.sub(r"[\t\r\n]+", " ", v)[:120]
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(e, dict):
+        continue
+    t = e.get("type")
+    p = e.get("part") if isinstance(e.get("part"), dict) else {}
+    sid = e.get("sessionID") or sid
+    if t == "error":
+        failed = True
+    elif t == "text":
+        last = p.get("text") or last
+        items += 1
+    elif t == "tool_use":
+        items += 1
+        st = p.get("state") if isinstance(p.get("state"), dict) else {}
+        err = str(st.get("error") or "")
+        if st.get("status") == "error" and ("Permission denied" in err or "cannot ask the user for permission" in err):
+            i = st.get("input") if isinstance(st.get("input"), dict) else {}
+            what = i.get("command") or i.get("path") or i.get("url") or json.dumps(i, ensure_ascii=False, separators=(",", ":"))
+            den.append("%s: %s" % (p.get("tool"), short(what)))
+    elif t == "step_finish":
+        done = True
+        try:
+            cost += float(p.get("cost") or 0)
+        except (TypeError, ValueError):
+            pass
+# what the path check of the work stopped: the plugin noted it
+try:
+    for line in open(noted, encoding="utf-8", errors="replace"):
+        if line.strip():
+            den.append(short(line.strip()))
+except OSError:
+    pass
+c = ("%.4f" % cost).rstrip("0").rstrip(".") or "0"
+print("\t".join(str(v) for v in ("true" if failed or not done else "false", items, c, 0, len(den), " ¦ ".join(den) or "-", sid)))
+print(last)
+' "$1" "$2/" "$(cd "$2" && pwd -P)/" "$(denied_file "$2")" 2>/dev/null
+}
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case $cmd in
+  args)
+    # only the model is the user's to choose; the rest decides what the session may do
+    while [ $# -gt 0 ]; do
+      case $1 in
+        -m|--model) [ $# -ge 2 ] && shift ;;
+        --model=*) ;;
+        *) printf '%s\n' "$1"; exit 1 ;;
+      esac
+      shift
+    done ;;
+  ready)
+    command -v python3 >/dev/null 2>&1 || { echo "python3 が要ります（OpenCode に渡す許可を作り、報告を読むため）"; exit 1; }
+    opencode run --help 2>/dev/null </dev/null | grep -q -- --standalone || { echo "この OpenCode には opencode run --standalone がありません。2.0 以上にしてください。"; exit 1; } ;;
+  after)
+    ;;
+  notes)
+    cat <<'NOTES'
+- ファイルを作る・変えるのは、ファイルを書くツール（write、edit、patch）。シェルで動かせるのは、下の「次のコマンド」だけで、1 つずつ。つないだもの（&&、;、|）、出力をファイルに向けたもの（>）、一覧にないコマンド（mkdir、cp、mv、rm、sed -i、cat など）は拒否される。ファイルの移動と削除は .roles/common/plugins/work-files mv <from> <to> と .roles/common/plugins/work-files rm <file>...
+- ファイルを読む・探すのは、読むツール（read、glob、grep）。作業フォルダの外も読める。シェルのコマンドでは読めない。
+NOTES
+    ;;
+  session)
+    config=$(python3 -I -c '
+import json, os, sys
+proj = os.getcwd()
+phys = os.path.realpath(proj)
+conf = sys.argv[1]
+rules = [{"action": "*", "resource": "*", "effect": "deny"}]
+def rule(action, resource, effect="allow"):
+    rules.append({"action": action, "resource": resource, "effect": effect})
+for a in ("read", "glob", "grep", "external_directory", "webfetch", "websearch", "skill"):
+    rule(a, "*")
+# editing: inside the work folder (OpenCode names such a file from the folder), not by a path
+# that leads out of it, and in the directories the run allows
+rule("edit", "*")
+for r in ("/*", "~*", "../*", "*/../*"):
+    rule("edit", r, "deny")
+for d in dict.fromkeys([proj, phys] + [l for l in os.environ.get("WS_RUN_DIRS", "").split("\n") if l]):
+    rule("edit", d.rstrip("/") + "/*")
+# what the harnesses keep in a work and what runs by itself is not a session'"'"'s to change
+kept = [".git", ".roles", ".knowledge", ".ai/runs.tsv", ".gitattributes", ".gitmodules", ".pre-commit-config.yaml", ".husky"]
+for name in sorted(os.listdir(conf)):
+    try:
+        kept += [l.strip()[5:] for l in open(os.path.join(conf, name, "harness.conf"), encoding="utf-8") if l.startswith("kept=")]
+    except OSError:
+        pass
+for k in dict.fromkeys(kept):
+    for base in ("", proj + "/", phys + "/"):
+        for r in (k, k + "/*", "*/" + k, "*/" + k + "/*"):
+            rule("edit", base + r, "deny")
+# the shell: the commands the run allows, each alone and without redirection
+for c in [l for l in os.environ.get("WS_RUN_CMDS", "").split("\n") if l]:
+    rule("shell", c)
+for r in ("*>*", "*<*", "*`*", "*$(*"):
+    rule("shell", r, "deny")
+for t in [l for l in os.environ.get("WS_RUN_TOOLS", "").split("\n") if l]:
+    rule(t, "*")
+print(json.dumps({"permissions": rules}, ensure_ascii=False))
+' "$here/..") || exit 1
+    args=(run --standalone --format json)
+    if [ -n "${WS_RUN_RESUME:-}" ]; then
+      args+=(--session "$WS_RUN_RESUME")
+    elif [ -n "${WS_RUN_FROM:-}" ]; then
+      args+=(--session "$WS_RUN_FROM" --fork)
+    fi
+    args+=("$@" "${WS_RUN_PROMPT:-}")
+    WS_RUN_DENIED=$(denied_file .); export WS_RUN_DENIED
+    : > "$WS_RUN_DENIED" 2>/dev/null
+    export OPENCODE_CONFIG_CONTENT=$config
+    unset WS_RUN_PROMPT WS_RUN_FROM WS_RUN_RESUME WS_RUN_CMDS WS_RUN_DIRS WS_RUN_TOOLS
+    exec opencode "${args[@]}" ;;
+  result)
+    result "$1" "$2" ;;
+  *) echo "usage: run args|ready|notes|session|result|after" >&2; exit 2 ;;
+esac

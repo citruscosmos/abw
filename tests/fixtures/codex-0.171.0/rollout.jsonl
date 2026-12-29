@@ -1,0 +1,9 @@
+{"timestamp":"2026-11-22T08:30:10Z","type":"session_meta","payload":{"account_scoped":true,"creator_user_id":"user-MADEUP0000000000000000","creator_account_id":"00000000-aaaa-bbbb-cccc-000000000000","session_id":"00000000-0000-7000-8000-000000000001","id":"00000000-0000-7000-8000-000000000001","cwd":"@WORK@","cli_version":"0.171.0"}}
+{"timestamp":"2026-11-22T08:30:11Z","type":"response_item","payload":{"type":"message","id":"msg_1","role":"developer","content":[{"type":"input_text","text":"You are Codex."}]}}
+{"timestamp":"2026-11-22T08:30:12Z","type":"response_item","payload":{"type":"message","id":"msg_2","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for @WORK@\n\n<INSTRUCTIONS>\n...\n</INSTRUCTIONS>"}]}}
+{"timestamp":"2026-11-22T08:30:13Z","type":"response_item","payload":{"type":"message","id":"msg_3","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>@WORK@</cwd>\n</environment_context>"}]}}
+{"timestamp":"2026-11-22T08:30:14Z","type":"response_item","payload":{"type":"message","id":"msg_4","role":"user","content":[{"type":"input_text","text":"first request"}]}}
+{"timestamp":"2026-11-22T08:30:15Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"x","content":[{"type":"text","text":"first request"}]}}}
+{"timestamp":"2026-11-22T08:30:16Z","type":"response_item","payload":{"type":"message","id":"msg_5","role":"assistant","content":[{"type":"output_text","text":"done; the \"user\" asked"}]}}
+{"timestamp":"2026-11-22T08:30:17Z","type":"response_item","payload":{"type":"message","id":"msg_6","role":"user","content":[{"type":"input_text","text":"<hook_prompt hook_run_id=\"stop:2\">left undone</hook_prompt>"}]}}
+{"timestamp":"2026-11-22T08:30:18Z","type":"response_item","payload":{"type":"message","id":"msg_7","role":"user","content":[{"type":"input_text","text":"second request"}]}}

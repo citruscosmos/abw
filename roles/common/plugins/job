@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# job : start a long-running command, on this PC or on another one over ssh, and watch it.
+#   job start <name> [--on <ssh host>] [--dir <directory>] -- <command> [arg...]
+#   job wait <name> [--on <ssh host>] [--stall <minutes>] [--file <path>] [--every <seconds>]
+#   job status [<name>] [--on <ssh host>]
+# The command runs apart from the session (it goes on when the session, the harness or the ssh
+# connection ends), in --dir (default: the work folder; the home directory on another PC). For a
+# pipeline or a redirection, the command is sh -c '...'. How it ended is in a file, so nothing
+# is looked up by the text of a command line, and a wait can be started again at any time, from
+# any session, without touching the job.
+# wait ends, and says which, when (exit code):
+#   0  the job ended with 0
+#   1  the job ended with something else
+#   3  its log, or --file (a path where the job runs, seen from --dir), has not changed for
+#      --stall minutes (default 30, 0 = do not look); the job is still running
+#   4  the job is gone without an exit code (killed, or that PC was restarted)
+#   5  there is no such job, or that PC could not be reached for ten minutes
+# (2: wrong usage.) status looks once: 0 running, otherwise as above.
+# What a job keeps: log (log.1: of the job of that name before), exit, pid, run.sh in work/tmp/jobs/<name>/ of the work, on another PC in
+# ~/.ws-jobs/<work folder>/<name>/. The PC a job was started on is remembered in work/tmp/
+# (which git leaves out), so wait and
+# status need --on only where the job was not started; start runs here unless --on is given.
+set -u
+fail() { echo "job: $*" >&2; exit 2; }
+usage() { sed -n '3,5s/^# *//p' "$0" >&2; exit 2; }
+num() { case $1 in ''|*[!0-9]*) fail "数ではありません: $1" ;; esac; }
+q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+proj=${WS_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-}}
+if [ -z "$proj" ]; then
+  proj=$(pwd)
+  while [ "$proj" != / ] && ! { [ -d "$proj/.ai" ] && [ -e "$proj/.roles/common" ]; }; do proj=$(dirname "$proj"); done
+  [ "$proj" != / ] || fail "作業フォルダの中で実行してください"
+fi
+proj=$(cd -P "$proj" 2>/dev/null && pwd -P) || fail "作業フォルダがありません"
+jobs=$proj/work/tmp/jobs
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+name="" host="" dir="" file="" stall=30 every=30
+while [ $# -gt 0 ]; do
+  case $1 in
+    --) shift; break ;;
+    --on|--dir|--file|--stall|--every)
+      [ $# -ge 2 ] || usage
+      case $1 in
+        --on) host=$2 ;; --dir) dir=$2 ;; --file) file=$2 ;;
+        --stall) num "$2"; stall=$2 ;; --every) num "$2"; every=$2; [ "$every" -gt 0 ] || every=1 ;;
+      esac
+      shift ;;
+    -*) usage ;;
+    *) [ -z "$name" ] || usage; name=$1 ;;
+  esac
+  shift
+done
+case $name in *[!A-Za-z0-9._-]*|.*) fail "名前に使えるのは英数字と . _ - です: $name" ;; esac
+case $host in -*) fail "ホストの名前ではありません: $host" ;; esac
+# (a start is where it is said to be, never where one of that name ran before)
+[ -n "$host" ] || [ "$cmd" = start ] || host=$(cat "$jobs/$name/host" 2>/dev/null)
+
+# Runs a script (stdin, POSIX sh) where the job is.
+there() {
+  if [ -n "$host" ]; then
+    ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 "$host" sh -s
+  else
+    sh -s
+  fi
+}
+# The start of every such script: d is the job's folder; alive says whether it runs. The process
+# is known by its number and by the path of this job's run.sh in its command line (a number is
+# used again after a restart).
+head_of() {
+  if [ -n "$host" ]; then printf 'd=$HOME/.ws-jobs/%s/%s\n' "$(q "$(basename "$proj")")" "$name"; else printf 'd=%s\n' "$(q "$jobs/$name")"; fi
+  cat <<'SH'
+alive() {
+  p=$(cat "$d/pid" 2>/dev/null) && [ -n "$p" ] || return 1
+  if [ -r "/proc/$p/cmdline" ]; then a=$(tr '\0' ' ' < "/proc/$p/cmdline"); else a=$(ps -ww -o args= -p "$p" 2>/dev/null); fi
+  case $a in *"$d/run.sh"*) return 0 ;; esac
+  return 1
+}
+SH
+}
+
+# One look: "ended <code>", "running <minutes since the file changed>", "gone" or "none".
+look() {
+  { head_of; printf 'f=%s\n' "$(q "$file")"; cat <<'SH'
+[ -f "$d/run.sh" ] || { echo none; exit 0; }
+if [ ! -f "$d/exit" ] && alive; then
+  w=$(cat "$d/dir" 2>/dev/null)
+  case $f in '') f=$d/log ;; /*) ;; *) f=$w/$f ;; esac
+  [ -e "$f" ] || f=$d/pid   # not there yet: since the start
+  m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null)
+  echo "running $(( ($(date +%s) - ${m:-0}) / 60 ))"
+elif [ -f "$d/exit" ]; then echo "ended $(cat "$d/exit")"
+else echo gone
+fi
+SH
+  } | there 2>/dev/null
+}
+place() { if [ -n "$host" ]; then echo "$host:~/.ws-jobs/$(basename "$proj")/$name"; else echo "work/tmp/jobs/$name"; fi; }
+tail_of() { { head_of; echo 'tail -n 5 "$d/log" 2>/dev/null | cut -c1-300 | sed "s/^/  /"'; } | there 2>/dev/null; }
+# What a look found, in words; the exit code of job. Running gives 0.
+tell() { # look
+  case $1 in
+    "ended 0") echo "終わりました: ${name}（終了コード 0）。ログ: $(place)/log"; tail_of; return 0 ;;
+    ended*) echo "失敗して終わりました: ${name}（終了コード ${1#ended }）。ログ: $(place)/log"; tail_of; return 1 ;;
+    running*) echo "動いています: ${name}（最後の変化は ${1#running } 分前）。ログ: $(place)/log"; return 0 ;;
+    gone) echo "終了コードを残さずに消えました: ${name}（止められたか、その PC が再起動した）。ログ: $(place)/log"; tail_of; return 4 ;;
+    none) echo "この処理はありません: $(place)"; return 5 ;;
+    *) echo "確かめられません: ${name}（${host:-この PC} につながりません）"; return 5 ;;
+  esac
+}
+
+case $cmd in
+  start)
+    [ -n "$name" ] && [ $# -gt 0 ] || usage
+    [ -n "$host" ] || dir=${dir:-$proj}
+    line=""
+    for a in "$@"; do line="$line $(q "$a")"; done
+    out=$({ head_of; printf 'w=%s\nc=%s\n' "$(q "$dir")" "$(q "$line")"; cat <<'SH'
+if [ ! -f "$d/exit" ] && alive; then echo busy; exit 0; fi
+[ -n "$w" ] || w=$HOME
+w=$(cd "$w" 2>/dev/null && pwd) || { echo nodir; exit 0; }
+mkdir -p "$d" && rm -f "$d/exit" "$d/pid" || exit 1
+printf '%s\n' "$w" > "$d/dir"
+cat > "$d/run.sh" <<'RUN'
+d=$(dirname "$0")
+cd "$(cat "$d/dir")" || exit 1
+echo $$ > "$d/pid"
+RUN
+printf '%s\n' "$c" >> "$d/run.sh"
+printf '%s\n' 'echo $? > "$d/exit.new"; mv "$d/exit.new" "$d/exit"' >> "$d/run.sh"
+[ ! -s "$d/log" ] || mv "$d/log" "$d/log.1"
+: > "$d/log"
+# in a session of its own, so that what ends the harness's processes does not end it (macOS has
+# no setsid)
+if command -v setsid >/dev/null 2>&1; then
+  nohup setsid sh "$d/run.sh" </dev/null >> "$d/log" 2>&1 &
+elif command -v python3 >/dev/null 2>&1; then
+  nohup python3 -I -c 'import os, sys; os.setsid(); os.execvp("sh", ["sh", sys.argv[1]])' "$d/run.sh" </dev/null >> "$d/log" 2>&1 &
+else
+  nohup sh "$d/run.sh" </dev/null >> "$d/log" 2>&1 &
+fi
+n=0
+while [ ! -s "$d/pid" ] && [ $n -lt 10 ]; do sleep 1; n=$((n + 1)); done
+[ -s "$d/pid" ] && echo started
+SH
+    } | there)
+    case $out in
+      started) ;;
+      busy) echo "job: 同じ名前の処理が動いています（始めていません）: $name" >&2; exit 1 ;;
+      nodir) fail "始めるフォルダがありません: $dir" ;;
+      *) echo "job: 始められませんでした: ${name}（${host:-この PC}）" >&2; exit 5 ;;
+    esac
+    mkdir -p "$jobs/$name" && printf '%s' "$host" > "$jobs/$name/host"
+    echo "始めました: ${name}（${host:-この PC}）。ログ: $(place)/log"
+    echo "見張る: .roles/common/plugins/job wait $name${host:+ --on $host}" ;;
+  wait)
+    [ -n "$name" ] && [ $# -eq 0 ] || usage
+    lost=""
+    while :; do
+      s=$(look)
+      case $s in
+        running*)
+          lost=""
+          if [ "$stall" -gt 0 ] && [ "${s#running }" -ge "$stall" ]; then
+            echo "動いていますが、${file:-ログ} が ${s#running } 分変わっていません: ${name}。ログ: $(place)/log"
+            tail_of
+            echo "処理は止めていません。確かめて、問題がなければ --stall を長くして wait をもう一度始めてください。"
+            exit 3
+          fi ;;
+        ended*|gone|none) tell "$s"; exit $? ;;
+        *)
+          lost=${lost:-$SECONDS}
+          [ $((SECONDS - lost)) -lt "${WS_JOB_LOST:-600}" ] || { tell ""; exit 5; } ;;
+      esac
+      sleep "$every"
+    done ;;
+  status)
+    [ $# -eq 0 ] || usage
+    if [ -n "$name" ]; then tell "$(look)"; exit $?; fi
+    for f in "$jobs"/*/host; do
+      [ -f "$f" ] || continue
+      name=$(basename "$(dirname "$f")"); host=$(cat "$f")
+      tell "$(look)"
+    done
+    exit 0 ;;
+  *) usage ;;
+esac

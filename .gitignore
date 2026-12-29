@@ -1,0 +1,11 @@
+# 作業リポジトリは別 git。中身は追跡しない
+workspaces/*
+!workspaces/.gitkeep
+
+.DS_Store
+
+# 秘密情報と、この PC だけの設定
+.env
+.env.*
+!.env.example
+.claude/settings.local.json

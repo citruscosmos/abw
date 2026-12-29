@@ -1,0 +1,7 @@
+# 作業一覧。1行1作業、タブ区切り:  フォルダ<TAB>リモートURL<TAB>ロール(カンマ区切り)
+# - common ロールは暗黙で常に適用される
+# - リモート未作成の作業は URL を - にする
+# - 閉じた作業は 4 列目に閉じた日（YYYY-MM-DD）が入る（ws close）
+# - # で始まる行はコメント
+# 例:
+# 2026-01-15_sample	https://github.com/you/sample.git	example

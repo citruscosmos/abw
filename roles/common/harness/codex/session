@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Which conversation a running `codex` has open (contract: harness/README.md, "session").
+# Codex keeps the record of the conversation open, with the id in the file's name (seen with
+# the version in harness.conf and later).
+. "$(cd -P "$(dirname "$0")" && pwd)/../hooklib.sh"
+pid=$1; shift
+case $(first_word "-c --config -m --model -p --profile -s --sandbox -a --ask-for-approval -C --cd --add-dir --enable --disable -i --image --local-provider --remote" "$@") in
+  agents|exec|e|exec-server|remote-control|queue|migrate-rollouts|migrate-nfs-db|review|login|logout|mcp|mcp-server|app-server|app|plugin|completion|update|doctor|sandbox|debug|apply|a|cloud|archive|delete|unarchive|features|help) exit 1 ;;
+esac
+told=$(told_conversation resume --last "$@")
+d=$(proc_folder "$pid")
+while [ $# -gt 1 ]; do case $1 in -C|--cd) case $2 in /*) d=$2 ;; *) d=$d/$2 ;; esac ;; esac; shift; done
+id=${told:-new}
+if files=$(proc_files "$pid"); then
+  # the newest that is not of an agent it started
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    input=$(head -n 1 "$f")
+    [ -z "$(jget payload.source.subagent)" ] || continue
+    id=${f%.jsonl}; id=${id: -36}; break
+  done <<EOF
+$(printf '%s\n' "$files" | grep '/rollout-[^/]*\.jsonl$' | sort -ru)
+EOF
+else
+  id=${told:--}
+fi
+printf '%s\t%s\t-\n' "$id" "$(cd -P "$d" 2>/dev/null && pwd -P)"

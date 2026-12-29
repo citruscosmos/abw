@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          { "type": "command", "command": "d=$PWD; while [ \"$d\" != / ] && [ ! -x \"$d/.roles/common/harness/codex/hook\" ]; do d=$(dirname \"$d\"); done; \"$d/.roles/common/harness/codex/hook\" start", "timeout": 60 }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "apply_patch",
+        "hooks": [
+          { "type": "command", "command": "d=$PWD; while [ \"$d\" != / ] && [ ! -x \"$d/.roles/common/harness/codex/hook\" ]; do d=$(dirname \"$d\"); done; \"$d/.roles/common/harness/codex/hook\" guard", "timeout": 30 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "d=$PWD; while [ \"$d\" != / ] && [ ! -x \"$d/.roles/common/harness/codex/hook\" ]; do d=$(dirname \"$d\"); done; \"$d/.roles/common/harness/codex/hook\" stop", "timeout": 120 }
+        ]
+      }
+    ]
+  }
+}

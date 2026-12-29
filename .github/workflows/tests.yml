@@ -1,0 +1,27 @@
+# The tests of abw itself, on both systems it says it works on. Only in abw's own repository: an
+# environment made from abw has this file too, and does not spend its owner's minutes on it.
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  tests:
+    if: github.repository == 'citruscosmos/abw'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install tmux
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install tmux; else sudo apt-get update -q && sudo apt-get install -yq tmux; fi
+      # /bin first: the bash of macOS (3.2), not a newer one the machine may have
+      - run: PATH="/bin:$PATH" bash tests/run.sh

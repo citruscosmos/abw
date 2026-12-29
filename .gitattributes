@@ -1,0 +1,4 @@
+# Lists that both abw and an environment add lines to: when abw's updates are taken in, the lines
+# of both are kept.
+roles/skills-catalog.md merge=union
+workspaces.txt merge=union

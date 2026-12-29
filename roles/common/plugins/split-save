@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# split-save <src> <dest-base> <ext> : save <src> gzip-compressed as <dest-base>.<ext>.gz.
+# If <src> is larger than the limit (default 20 MiB before compression; WS_TRANSCRIPT_MAX_BYTES
+# overrides), save it as <dest-base>.part01.<ext>.gz, .part02.<ext>.gz, ... instead, cut at line
+# boundaries (a single line longer than the limit is cut by bytes). Each part is a complete gzip
+# file; `zcat` of the parts in order restores the file.
+# A transcript only grows at its end, so the parts before the last one stay byte-identical from
+# save to save: a part whose content did not change is not rewritten, and git stores it once.
+# Files of the previous save (single or parts, compressed or not) are replaced. The parts are
+# cut beside <src>; only a finished, compressed one is written there (as .tmp, then
+# renamed). A .tmp an interrupted save left there is removed.
+exec python3 -I - "$@" <<'PY'
+import atexit, glob, gzip, os, shutil, sys, tempfile
+
+src, base, ext = sys.argv[1:4]
+limit = int(os.environ.get("WS_TRANSCRIPT_MAX_BYTES") or 20 * 1024 * 1024)
+if limit < 1:
+    sys.exit("split-save: invalid limit")
+
+work = tempfile.mkdtemp(dir=os.path.dirname(os.path.abspath(src)))  # goes with the caller's own folder
+atexit.register(shutil.rmtree, work, True)
+tmps = []  # temporary files, one per part (not compressed yet)
+
+def start():
+    path = os.path.join(work, f"part{len(tmps) + 1:05d}")
+    tmps.append(path)
+    return open(path, "wb"), 0
+
+out, size = start()
+with open(src, "rb") as f:
+    for line in f:
+        while len(line) > limit:  # oversize line: cut by bytes
+            if size:
+                out.close(); out, size = start()
+            out.write(line[:limit]); line = line[limit:]
+            out.close(); out, size = start()
+        if size and size + len(line) > limit:
+            out.close(); out, size = start()
+        out.write(line); size += len(line)
+out.close()
+if len(tmps) > 1 and os.path.getsize(tmps[-1]) == 0:
+    os.remove(tmps.pop())
+
+def same(path, data):
+    try:
+        with gzip.open(path, "rb") as f:
+            return f.read() == data
+    except (OSError, EOFError):
+        return False
+
+old = [p for e in (ext, ext + ".gz") for p in glob.glob(f"{base}.{e}") + glob.glob(f"{base}.part[0-9][0-9]*.{e}")]
+if len(tmps) == 1:
+    new = [f"{base}.{ext}.gz"]
+else:
+    new = [f"{base}.part{i + 1:02d}.{ext}.gz" for i in range(len(tmps))]
+for t, n in zip(tmps, new):
+    with open(t, "rb") as f:
+        data = f.read()
+    if not same(n, data):
+        # mtime=0 and no file name: the same content always gives the same bytes
+        with open(n + ".tmp", "wb") as f, gzip.GzipFile(filename="", mode="wb", compresslevel=6, fileobj=f, mtime=0) as z:
+            z.write(data)
+        os.replace(n + ".tmp", n)
+    os.remove(t)
+for p in glob.glob(glob.escape(base) + ".*tmp"):
+    os.remove(p)
+for p in old:
+    if p not in new:
+        os.remove(p)
+print("\n".join(new))
+PY

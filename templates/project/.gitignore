@@ -1,0 +1,9 @@
+CLAUDE.local.md
+.claude/settings.local.json
+work/tmp/
+repos/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.swp

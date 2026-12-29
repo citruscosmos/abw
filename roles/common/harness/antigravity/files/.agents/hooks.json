@@ -1,0 +1,18 @@
+{
+  "abw": {
+    "SessionStart": [
+      { "type": "command", "command": "d=$PWD; while [ \"$d\" != / ] && [ ! -x \"$d/.roles/common/harness/antigravity/hook\" ]; do d=$(dirname \"$d\"); done; \"$d/.roles/common/harness/antigravity/hook\" start", "timeout": 60 }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "d=$PWD; while [ \"$d\" != / ] && [ ! -x \"$d/.roles/common/harness/antigravity/hook\" ]; do d=$(dirname \"$d\"); done; \"$d/.roles/common/harness/antigravity/hook\" guard", "timeout": 30 }
+        ]
+      }
+    ],
+    "Stop": [
+      { "type": "command", "command": "d=$PWD; while [ \"$d\" != / ] && [ ! -x \"$d/.roles/common/harness/antigravity/hook\" ]; do d=$(dirname \"$d\"); done; \"$d/.roles/common/harness/antigravity/hook\" stop", "timeout": 120 }
+    ]
+  }
+}

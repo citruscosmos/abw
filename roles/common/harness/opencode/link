@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# OpenCode's part of `scripts/ws link`: the instructions OpenCode loads at the start of a
+# session (opencode.json, "instructions") are the instructions of the work's roles and what the
+# user decided. OpenCode does not follow the @ lines of AGENTS.md, so they are listed here.
+#   link <project-dir> <instruction-file>...
+[ "${1:-}" = --check ] && exit 0   # nothing of the environment's folder is OpenCode's to keep in step
+p=$1; shift
+f=$p/opencode.json
+arr="" sep=""
+for i in "$@"; do arr="$arr$sep\"$i\""; sep=","; done
+arr="[$arr]"
+[ -f "$f" ] || echo '{"$schema":"https://opencode.ai/config.json"}' > "$f"
+tmp=$(mktemp) || exit 1
+trap 'rm -f "$tmp"' EXIT
+if command -v jq >/dev/null 2>&1; then
+  jq --argjson i "$arr" '.instructions = $i' "$f" > "$tmp" || exit 1
+elif command -v python3 >/dev/null 2>&1; then
+  python3 -I - "$f" "$arr" > "$tmp" <<'PY' || exit 1
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["instructions"] = json.loads(sys.argv[2])
+print(json.dumps(d, indent=2, ensure_ascii=False))
+PY
+else
+  echo "エラー: opencode.json の更新に jq か python3 が必要です" >&2
+  exit 1
+fi
+cat "$tmp" > "$f"

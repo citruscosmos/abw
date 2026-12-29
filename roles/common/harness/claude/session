@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Which conversation a running `claude` has open (contract: harness/README.md, "session").
+# Claude Code keeps a file per process, with the conversation, the folder and whether it can be
+# reached from other devices (seen with 2.1.358).
+. "$(cd -P "$(dirname "$0")" && pwd)/../hooklib.sh"
+pid=$1; shift
+for a in "$@"; do case $a in -p|--print) exit 1 ;; esac; done
+c=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+input=$(cat "$c/sessions/$pid.json" 2>/dev/null)
+if [ -z "$input" ]; then
+  # an older version, or a command such as `claude mcp`
+  [ $# -eq 0 ] || case $1 in -*) ;; *) exit 1 ;; esac
+  d=$(proc_folder "$pid"); id=$(told_conversation "-r --resume" "-c --continue" "$@")
+else
+  case $(jget kind) in ''|interactive) ;; *) exit 1 ;; esac
+  d=$(jget cwd); id=$(jget sessionId | tr -cd 'A-Za-z0-9-')
+  # nothing was said yet: there is nothing to go on with
+  ls "$c"/projects/*/"$id.jsonl" >/dev/null 2>&1 || { id=$(told_conversation "-r --resume" "-c --continue" "$@"); id=${id:-new}; }
+fi
+remote=-; [ -n "$(jget bridgeSessionId)" ] && remote=yes
+case " $* " in *" --remote-control "*) remote=yes ;; esac
+printf '%s\t%s\t%s\n' "${id:--}" "$d" "$remote"

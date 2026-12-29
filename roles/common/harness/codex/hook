@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Codex's side of the hooks of a work. It reads what Codex sends on stdin, asks the common
+# scripts (roles/common/plugins/), and answers in the form Codex wants. What is checked and
+# said is the same for every harness; only this translation is Codex's.
+#   hook start   SessionStart: the state of the work and the instructions, as additionalContext.
+#                Codex reads AGENTS.md but not the files it names with @, so their text is
+#                passed here, also for those inside the work folder.
+#   hook guard   PreToolUse (apply_patch): deny a patch that touches a path that may not be written
+#   hook stop    Stop: save a redacted copy of the conversation, then say what is left undone
+#                (the session goes on with it once). Codex gives a hook at the end of a session
+#                three seconds at most, too short to save in, so the copy is saved at every stop.
+#   hook tooled  PostToolUse, in a run with nobody present only: note a command the sandbox
+#                stopped (Codex does not report it among the events of the run), for the record
+#                of the run (WS_RUN_DENIED names the file)
+# Always exits 0.
+ev=${1:-}
+input=$(cat 2>/dev/null)
+. "$(cd -P "$(dirname "$0")" && pwd)/../hooklib.sh"
+
+cwd=$(jget cwd); cwd=${cwd:-$(pwd)}
+proj=$(work_of "$cwd"); proj=${proj:-$cwd}
+export WS_PROJECT_DIR=$proj
+
+# The files a patch touches, one per line, as written in the patch.
+patched() {
+  jget tool_input.command tool_input.input tool_input.patch |
+    sed -n -e 's/^\*\*\* Add File: //p' -e 's/^\*\*\* Update File: //p' -e 's/^\*\*\* Delete File: //p' -e 's/^\*\*\* Move to: //p' | tr -d '\r'
+}
+
+# The conversation as Codex keeps it names the account it belongs to in its first entry; that
+# does not go into the work.
+no_account() { # from to
+  python3 -I -c 'import json,sys
+drop = ("creator_user_id", "creator_account_id", "account_id", "user_id", "email")
+with open(sys.argv[1], encoding="utf-8", errors="replace") as f, open(sys.argv[2], "w", encoding="utf-8") as o:
+    for line in f:
+        if line.startswith("{\"") and "session_meta" in line[:200]:
+            try:
+                d = json.loads(line)
+                p = d.get("payload")
+                if isinstance(p, dict):
+                    for k in drop:
+                        p.pop(k, None)
+                line = json.dumps(d, ensure_ascii=False, separators=(",", ":")) + "\n"
+            except ValueError:
+                pass
+        o.write(line)' "$1" "$2"
+}
+
+case $ev in
+  start)
+    msg=$(WS_SESSION_ID=$(jget session_id) WS_TRANSCRIPT=$(jget transcript_path) WS_CONTEXT_INLINE=all "$plug/session-context" "$proj")
+    [ -n "$msg" ] && json_of hookSpecificOutput.hookEventName SessionStart hookSpecificOutput.additionalContext "$msg" ;;
+  guard)
+    patched | while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      case $f in /*) ;; *) f=$cwd/$f ;; esac
+      if ! why=$("$plug/hooks/guard-paths.sh" --check "$f" 2>&1 >/dev/null); then
+        json_of hookSpecificOutput.hookEventName PreToolUse hookSpecificOutput.permissionDecision deny hookSpecificOutput.permissionDecisionReason "$why"
+        [ "${WS_UNATTENDED:-}" = 1 ] && [ -n "${WS_RUN_DENIED:-}" ] && printf 'apply_patch: %s\n' "$f" >> "$WS_RUN_DENIED"
+        break
+      fi
+    done ;;
+  tooled)
+    [ "${WS_UNATTENDED:-}" = 1 ] && [ -n "${WS_RUN_DENIED:-}" ] || exit 0
+    # a line that a program wrote when it was refused (not a file's text that quotes such a line)
+    if jget tool_response | grep -Eq '^([a-zA-Z0-9_./-]+: |fatal: |error: ).*(Read-only file system|Operation not permitted)[[:space:]]*$'; then
+      printf 'Bash: %s\n' "$(jget tool_input.command | tr '\t\r\n' '   ' | sed 's/ *$//' | cut -c1-200)" >> "$WS_RUN_DENIED"
+    fi ;;
+  stop)
+    sid=$(jget session_id); tp=$(jget transcript_path)
+    if [ -n "$sid" ] && [ -f "$tp" ] && command -v python3 >/dev/null 2>&1; then
+      tmp=$(mktemp -d) && {
+        no_account "$tp" "$tmp/t.jsonl" 2>/dev/null && WS_SAVE_COPY=1 "$plug/hooks/save-transcript.sh" "$sid" "$tmp/t.jsonl" >/dev/null
+        rm -rf "$tmp"
+      }
+    fi
+    [ "$(jget stop_hook_active)" = true ] && exit 0
+    # with nobody present the session cannot commit; the run does it when the session has ended
+    [ "${WS_UNATTENDED:-}" = 1 ] && exit 0
+    msg=$("$plug/work-state" stop "$proj" 2>/dev/null)
+    [ -n "$msg" ] && json_of decision block reason "$msg" ;;
+esac
+exit 0

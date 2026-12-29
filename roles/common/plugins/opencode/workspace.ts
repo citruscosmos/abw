@@ -1,0 +1,1 @@
+../../harness/opencode/workspace.ts

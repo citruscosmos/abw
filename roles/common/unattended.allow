@@ -1,0 +1,36 @@
+# 無人のセッション（scripts/ws run）に許す操作。
+#
+# 読むこと（作業フォルダの外、Web を含む）と、作業フォルダの中のファイルの変更（Write・Edit）は、
+# 書かなくてもできる。それ以外でできるのは、ここに書いたものだけ。
+#
+#   run <コマンド>      このコマンドを、書いたとおりの形で
+#   run <コマンド> *    この形で始まるコマンド（続く引数は選ばない）
+#   write <ディレクトリ>  作業フォルダの外の、この場所の中のファイルの変更（/ か ~/ から書く）
+#   tool <ツール名>     読むこと・編集のほかのハーネスのツール（MCP のツールなど）
+#
+# - # で始まる行はコメント（行の途中には書けない）。
+# - 一覧はロールにだけ置く。roles/common/ のものは上流の既定、環境で足すものは
+#   roles/<環境のロール>/unattended.allow（そのロールが付いた作業に効く）。作業フォルダの中に
+#   置いたものは読まれない。
+# - push、外への送信、開発している環境の変更、作業フォルダのファイルを実行するコマンド
+#   （テスト、スクリプト）は、ここにはない。許すと決めたものを、環境のロールに書く。
+# - 末尾が * の行は、続く引数を選ばない。引数で書き先や動かすものを選べるコマンドは、
+#   書いたとおりの形で許す（ここで git fetch・git pull がそうなっている）。
+
+# 変更を記録する。ファイルの移動と削除は work-files で（mv・rm・git mv・git rm は許していない。
+# 設定やリンクを置き換えられるため）。
+run git add *
+run git commit *
+run .roles/common/plugins/work-files *
+
+# リモートから取り込む
+run git fetch
+run git pull
+run git pull --rebase
+
+# 秘密情報の検査
+run gitleaks git --pre-commit --staged --redact
+
+# 作業の状態と会話記録
+run .roles/common/plugins/work-state *
+run .roles/common/plugins/hooks/save-transcript.sh *

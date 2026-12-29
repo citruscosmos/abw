@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# The model new conversations of a work start with (contract: harness/README.md, "model"): kept
+# in the work's .codex/config.toml, which Codex reads once the folder is trusted.
+f=$1/.codex/config.toml
+if [ $# -lt 2 ]; then
+  # the keys before the first table are the file's own
+  [ -f "$f" ] && awk '/^[ \t]*\[/ { exit } /^[ \t]*model[ \t]*=/ { sub(/^[^=]*=[ \t]*"/, ""); sub(/".*/, ""); print; exit }' "$f"
+  exit 0
+fi
+mkdir -p "$1/.codex" && tmp=$(mktemp) || exit 1
+trap 'rm -f "$tmp"' EXIT
+{ printf 'model = "%s"\n' "$2"
+  [ ! -f "$f" ] || awk '/^[ \t]*\[/ { t = 1 } !t && /^[ \t]*model[ \t]*=/ { next } { print }' "$f"
+} > "$tmp" && cat "$tmp" > "$f"

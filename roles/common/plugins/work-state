@@ -1,0 +1,375 @@
+#!/usr/bin/env bash
+# Report the state of a work folder as plain text. Hooks and skills of every harness call this,
+# so the checks are the same whichever harness is used.
+#   work-state start [dir]   full report for the start of a session (fetches the remote)
+#   work-state stop  [dir]   only what is left undone; prints nothing when there is nothing to do
+#   work-state knowledge [dir]   the pages of the environment's knowledge (also part of start)
+#   work-state now           the name of this environment and the time, as status.md has them (also
+#                            part of start); allowed in a session with nobody present
+# Always exits 0.
+mode=${1:-start}
+proj=${2:-${WS_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$(pwd)}}}
+here=$(cd -P "$(dirname "$0")" 2>/dev/null && pwd -P)
+cd "$proj" 2>/dev/null || exit 0
+
+out=""
+say() { out="${out:+$out
+}$1"; }
+finish() { [ -n "$out" ] && printf '%s\n' "$out"; exit 0; }
+num() { case $1 in ''|*[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
+# Characters, in every locale; bytes (never fewer) when python3 is missing.
+chars() {
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$1" | python3 -I -c 'import sys; print(len(sys.stdin.buffer.read().decode("utf-8", "replace")))'
+  else
+    printf '%s' "$1" | wc -c | tr -d ' '
+  fi
+}
+# The whole lines from the top of stdin that fit in $1 characters.
+fit() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -I -c '
+import sys
+n, u, o = int(sys.argv[1]), 0, []
+for l in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
+    u += len(l) + 1
+    if u > n:
+        break
+    o.append(l)
+sys.stdout.write("\n".join(o))' "$1"
+  else
+    LC_ALL=C awk -v n="$1" '{ u += length($0) + 1; if (u > n) exit; print }'
+  fi
+}
+
+# The pages of the environment's knowledge (.knowledge/<name>.md), for the agent to know what
+# there is to read: name and the description in the frontmatter, one line each. Names only when
+# that takes more than WS_KNOWLEDGE_BYTES (default 3000, about 1,000 Japanese characters; bytes,
+# so that the count is the same in every locale), the number of pages when the names do not fit
+# either. 0 turns the list off. Nothing when there are no pages.
+knowledge() {
+  local max f n d lines="" names="" count=0
+  max=$(num "${WS_KNOWLEDGE_BYTES:-3000}")
+  [ "$max" -gt 0 ] && [ -d .knowledge ] || return 0
+  for f in .knowledge/*.md; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f" .md)
+    # a page is what scripts/ws calls one: lower-case letters, digits and hyphens (not README.md)
+    printf '%s\n' "$n" | LC_ALL=C grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$' || continue
+    d=$(tr -d '\r' < "$f" | awk '
+      NR == 1 { if ($0 !~ /^---[ \t]*$/) exit; next }
+      /^---[ \t]*$/ { exit }
+      /^description:/ { v = $0; sub(/^description:[ \t]*/, "", v); on = 1; next }
+      on && /^[ \t]+[^ \t]/ { s = $0; sub(/^[ \t]+/, "", s); v = v (v == "" ? "" : " ") s; next }
+      { on = 0 }
+      END { sub(/^[>|][-+]?[ ]?/, "", v); print v }')
+    lines="${lines:+$lines
+}- $n: $d"
+    names="${names:+$names, }$n"
+    count=$((count + 1))
+  done
+  [ "$count" -gt 0 ] || return 0
+  if [ "$(printf '%s' "$lines" | wc -c)" -le "$max" ]; then
+    printf '%s\n%s\n' "環境の知識（.knowledge/<名前>.md。作業をまたいで残してある事実。関係するページを、要るときに読む）:" "$lines"
+  elif [ "$(printf '%s' "$names" | wc -c)" -le "$max" ]; then
+    printf '%s\n' "環境の知識（.knowledge/<名前>.md。作業をまたいで残してある事実。何のページかは各ページの先頭にある）は $count ページ: $names"
+  else
+    printf '%s\n' "環境の知識（.knowledge/）に $count ページあります。関係するものを、名前と各ページの先頭から探して読んでください。"
+  fi
+}
+now() { printf '環境名: %s / 現在の時刻: %s\n' "$(hostname 2>/dev/null || uname -n)" "$(date '+%Y-%m-%d %H:%M')"; }
+if [ "$mode" = now ]; then
+  now
+  exit 0
+fi
+if [ "$mode" = knowledge ]; then
+  knowledge
+  exit 0
+fi
+
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+  [ "$mode" = start ] && say "git リポジトリではありません。"
+  finish
+fi
+
+# Repositories inside the work folder (the repository the work changes): submodules, and clones
+# at the usual depths. Dot directories and anything deeper are not searched.
+nested() {
+  {
+    git ls-files -s 2>/dev/null | awk '$1 == "160000" { sub(/^[^\t]*\t/, ""); print }'
+    for g in */.git */*/.git work/tmp/*/.git; do
+      [ -e "$g" ] && printf '%s\n' "${g%/.git}"
+    done
+  } | sort -u | while IFS= read -r p; do [ -e "$p/.git" ] && printf '%s\n' "$p"; done
+}
+repos=$(nested)
+
+# Changes git would commit. Left out: the transcripts (saved again after the last commit of a
+# session), submodule pointers and nested clones (reported as repositories of their own).
+changes() { # extra pathspec...
+  git -c core.quotepath=off status --porcelain --untracked-files=all --ignore-submodules=all \
+    -- . ':(exclude).ai/sessions' "$@" 2>/dev/null |
+    REPOS=$repos awk '
+      BEGIN { n = split(ENVIRON["REPOS"], r, "\n"); for (i = 1; i <= n; i++) if (r[i] != "") skip[r[i] "/"] = 1 }
+      { p = substr($0, 4); if (!(p in skip)) print }'
+}
+# Files that are already in input/ and were changed or deleted (new files are fine).
+input_changed() {
+  git -c core.quotepath=off status --porcelain -- input ':(exclude)input/refs' 2>/dev/null |
+    awk '{ s = substr($0, 1, 2); if (s !~ /^(\?\?|A)/ && s ~ /[MDRT]/) print substr($0, 4) }'
+}
+# Commits that are on no remote branch. Empty when there is no remote.
+unpushed() { # dir
+  [ -n "$(git -C "$1" remote 2>/dev/null)" ] || return 0
+  git -C "$1" rev-list --count HEAD --not --remotes 2>/dev/null
+}
+# Commits (other than transcript saves and the records of unattended runs) made after status.md
+# last changed.
+status_behind() {
+  [ -f .ai/status.md ] || return 0
+  [ -n "$(git status --porcelain -- .ai/status.md 2>/dev/null)" ] && { echo 0; return 0; }
+  h=$(git log -1 --format=%H -- .ai/status.md 2>/dev/null)
+  [ -n "$h" ] || return 0
+  git rev-list --count "$h"..HEAD -- . ':(exclude).ai/sessions' ':(exclude).ai/runs.tsv' 2>/dev/null
+}
+list() { # lines -> "a, b, c ほか"
+  printf '%s\n' "$1" | awk 'NR <= 5 { s = s (NR > 1 ? ", " : "") $0 } END { if (NR > 5) s = s " ほか"; print s }'
+}
+stale_after=$(num "${WS_STATUS_STALE_COMMITS:-5}")
+[ "$mode" = start ] && say "$(now)"
+
+if [ "$mode" = start ]; then
+  # The language of the work (.ai/language, written when the work was made). For Japanese, which
+  # everything here is written in, one line: replies drifted into another language late in long
+  # sessions, and this report is given again after a compaction and on resume. Part of the start report, so that a
+  # harness without hooks (the session-start skill) is told too. Its name is passed on as it is; which
+  # language it means is the agent's to read.
+  lang=$(head -1 .ai/language 2>/dev/null | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  case $(printf '%s' "$lang" | tr '[:upper:]' '[:lower:]') in
+    ''|日本語|ja|ja-jp|japanese|jp) say "作業の言語: 日本語（ユーザーへの返答と作業の記録は日本語で書く。長いセッションでも、要約のあとでも同じ）" ;;
+    *) say "この作業の言語: $lang
+- 長いセッションでも、要約のあとでも、この言語で書く。
+- ユーザーへの返答と、作業の記録（.ai/status.md、.ai/decisions.md、.ai/log/、AGENTS.md の本文）は、$lang で書く。ルール・スキル・スクリプトの表示は日本語のままなので、内容を $lang で伝える。
+- 記録の見出しと説明文も $lang にする。まだ日本語のままのものは、最初に触るときに直す。見出しの末尾の目印（<!-- ws:... -->）は、消さず、変えない。スクリプトは、この目印で節を見つける。
+- ルールやスキルが日本語の名前で指す節は、同じ目印の節のこと: 今の状態=ws:now、作業中=ws:working、ユーザー待ち=ws:waiting、次にやること=ws:next、最終更新=ws:updated、未整理=ws:unsorted、この作業だけ=ws:this-work、AGENTS.md の「目的」の行=ws:purpose、「作業の種類」の行=ws:kinds。
+- 節に書くことがないときは、空にするか、$lang の「なし」に当たる語を丸かっこに入れて 1 行書く（例: - (none)）。丸かっこだけの行は、記載なしとして扱われる。
+- 振り返りの記録に書く「材料の時刻: …」の行と、[<ロール> 読込済] の印は、そのままの文字で書く。" ;;
+  esac
+fi
+
+if [ "$mode" = stop ]; then
+  c=$(changes ':(exclude).ai/status.md' | awk '{ print substr($0, 4) }')
+  if [ -n "$c" ]; then
+    say "未コミットの変更が $(printf '%s\n' "$c" | wc -l | tr -d ' ') 件あります（$(list "$c")）。区切りごとにコミットして、変更を追跡できるようにしてください。"
+  fi
+  i=$(input_changed)
+  if [ -n "$i" ]; then
+    say "input/ に置いてあったファイルが変更または削除されています（$(list "$i")）。input/ のファイルは置いたあと変更しない決まりです。意図したものでなければ元に戻してください。"
+  fi
+  # A session with nobody present that may not push (scripts/ws run) is not asked to: the push is
+  # left for the user, and asking would only have the session try what is denied.
+  nopush=""
+  [ "${WS_UNATTENDED:-}" = 1 ] && [ "${WS_UNATTENDED_PUSH:-}" != 1 ] && nopush=1
+  u=$(num "$(unpushed .)")
+  if [ "$u" -gt 0 ] && [ -z "$nopush" ]; then
+    say "どのリモートにもないコミットが $u 件あります。区切りごとに push してください。"
+  fi
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    u=$(num "$(unpushed "$p")")
+    [ "$u" -gt 0 ] && [ -z "$nopush" ] && say "${p}（作業対象のリポジトリ）に、どのリモートにもないコミットが $u 件あります。この環境にしかないので push してください。"
+  done <<EOF
+$repos
+EOF
+  b=$(num "$(status_behind)")
+  if [ "$stale_after" -gt 0 ] && [ "$b" -ge "$stale_after" ]; then
+    say ".ai/status.md は、最後に更新してからコミット $b 件ぶん古くなっています。今の状態と次にやることを実態に合わせてください。"
+  fi
+  finish
+fi
+
+say "ブランチ: $(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
+# A work that is a folder of a larger repository (scripts/ws new --in-repo): what git does
+# without a path reaches the whole of that repository.
+top=$(git rev-parse --show-toplevel 2>/dev/null)
+if [ -n "$top" ] && [ "$top" != "$(pwd -P)" ]; then
+  say "この作業フォルダは、リポジトリ $top の中のフォルダです。git add・git commit・git status は、この作業フォルダに絞って使う（git add -- .、git commit -m … -- .）。git add -A や、パスを付けない git commit -a は、リポジトリ全体に効きます。"
+fi
+if [ -n "$(git remote 2>/dev/null)" ]; then
+  [ -z "${GIT_SSH_COMMAND:-}" ] && export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=5"
+  GIT_TERMINAL_PROMPT=0 git fetch --quiet >/dev/null 2>&1 &
+  pid=$!
+  n=0
+  while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 8 ]; do sleep 1; n=$((n + 1)); done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null
+    say "リモートへの接続がタイムアウトしました。同期状態は未確認です。"
+  fi
+  wait "$pid" 2>/dev/null
+  u=$(num "$(unpushed .)")
+  if behind=$(git rev-list --count 'HEAD..@{u}' 2>/dev/null); then
+    behind=$(num "$behind")
+    [ "$behind" -gt 0 ] && say "リモートより $behind コミット遅れています。作業前に git pull が必要です。"
+    [ "$behind" -eq 0 ] && [ "$u" -eq 0 ] && say "リモートと同期済みです。"
+  else
+    say "上流ブランチが設定されていません。"
+  fi
+  [ "$u" -gt 0 ] && say "リモートに未 push のコミットが $u 件あります。"
+else
+  say "リモートが設定されていません。"
+fi
+c=$(changes)
+if [ -n "$c" ]; then
+  say "未コミットの変更: $(printf '%s\n' "$c" | wc -l | tr -d ' ') 件（$(list "$(printf '%s\n' "$c" | awk '{ print substr($0, 4) }')")）"
+else
+  say "未コミットの変更: 0 件"
+fi
+i=$(input_changed)
+if [ -n "$i" ]; then
+  say "input/ に置いてあったファイルが変更または削除されています（$(list "$i")）。input/ のファイルは置いたあと変更しない決まりです。"
+fi
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  d=$(git -C "$p" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+  if [ -n "$(git -C "$p" remote 2>/dev/null)" ]; then
+    r="どのリモートにもないコミット $(num "$(unpushed "$p")") 件"
+  else
+    r="リモートなし"
+  fi
+  say "作業対象のリポジトリ $p: ブランチ $(git -C "$p" rev-parse --abbrev-ref HEAD 2>/dev/null)、未コミットの変更 $d 件、$r"
+done <<EOF
+$repos
+EOF
+
+# the purpose is empty: the line of the template as it was placed (found by its mark, whatever
+# language it is in, or by its Japanese name)
+# (the full-width colon is made a plain one first: in a bracket it is three bytes where the locale is not UTF-8, as under cron)
+if [ -f AGENTS.md ] && sed 's/：/:/g' AGENTS.md | grep -Eq '^- (目的[^:]*:[[:space:]]*|[^:]*:[[:space:]]*<!--[[:space:]]*ws:purpose[[:space:]]*-->[[:space:]]*)$'; then
+  say "AGENTS.md の目的が空です。最初の依頼をもとに、目的と完了の条件を書いてください。"
+fi
+# The quality criteria of the kinds of work this work is (AGENTS.md, the line marked ws:kinds or
+# named 作業の種類; several kinds are separated by 、 , or /). A kind is a file
+# input/refs/<role>/quality/<name>.md, known by its file name or by its heading. Their text is
+# part of the report up to WS_QUALITY_CHARS characters (default 1600, 0 = names of the files
+# only): a file that has to be opened was almost never opened. With no kind written, the kinds
+# there are, for the agent to write the line.
+quality() {
+  local files f t line val max names="" tok hit body="" later="" unknown="" n used=0
+  [ -f AGENTS.md ] || return 0
+  files=$(ls input/refs/*/quality/*.md 2>/dev/null | grep -v '/README\.md$')
+  [ -n "$files" ] || return 0
+  names=$(printf '%s\n' "$files" | while IFS= read -r f; do sed -n 's/^#[[:space:]]*//p' "$f" | head -n 1; done |
+    awk 'NF && !s[$0]++ { o = o (o == "" ? "" : "、") $0 } END { print o }')
+  line=$(sed 's/：/:/g' AGENTS.md | grep -E '<!--[[:space:]]*ws:kinds[[:space:]]*-->|^-[[:space:]]*作業の種類[[:space:]]*:' | head -n 1)
+  if [ -z "$line" ]; then
+    say "AGENTS.md に「作業の種類」の行がありません。「目的と完了の条件」に「- 作業の種類: <種類> <!-- ws:kinds -->」を足してください（複数は「、」で区切る）。次のセッションから、その種類の品質基準がここに出ます。種類: $names"
+    return 0
+  fi
+  val=$(printf '%s' "$line" | sed -E 's/<!--[^>]*-->//g; s/^-[^:]*://; s/^[[:space:]]+//; s/[[:space:]]+$//')
+  if [ -z "$val" ]; then
+    say "AGENTS.md の「作業の種類」が空です。当てはまるものを書いてください（複数は「、」で区切る）。次のセッションから、その種類の品質基準がここに出ます。種類: $names"
+    return 0
+  fi
+  max=$(num "${WS_QUALITY_CHARS:-1600}")
+  while IFS= read -r tok; do
+    tok=$(printf '%s' "$tok" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+    [ -n "$tok" ] || continue
+    hit=""
+    while IFS= read -r f; do
+      t=$(sed -n 's/^#[[:space:]]*//p' "$f" | head -n 1)
+      if [ "$(basename "$f" .md)" = "$tok" ] || [ "$t" = "$tok" ]; then hit=$f; break; fi
+    done <<EOT
+$files
+EOT
+    if [ -z "$hit" ]; then unknown="${unknown:+${unknown}、}$tok"; continue; fi
+    t=$(cat "$hit")
+    n=$(chars "$t")
+    if [ $((used + n)) -le "$max" ]; then
+      used=$((used + n))
+      body="$body
+
+$t"
+    else
+      later="$later $hit"
+    fi
+  done <<EOT
+$(printf '%s\n' "$val" | awk '{ gsub(/、|,|\//, "\n"); print }')
+EOT
+  [ -n "$body" ] && say "
+この作業の種類の品質基準（成果物はこれを満たす。種類が変わったら AGENTS.md の「作業の種類」を直す）:$body
+"
+  [ -n "$later" ] && say "次の種類の品質基準は、長いためここに入っていません。成果物を作る前に読んでください:$later"
+  [ -n "$unknown" ] && say "AGENTS.md の「作業の種類」の「${unknown}」に当たる種類がありません。あるのは: $names"
+  return 0
+}
+[ "$mode" = start ] && quality
+# What the environment this work lives in has to say (the work is closed, a retrospective is
+# due, upstream moved).
+# Nothing when the work folder is used outside of one.
+if [ -x "$here/../../../scripts/ws" ]; then
+  e=$("$here/../../../scripts/ws" status --no-fetch --work "$(basename "$(pwd -P)")" 2>/dev/null)
+  [ -n "$e" ] && say "$e"
+fi
+if [ -f .ai/status.md ]; then
+  b=$(num "$(status_behind)")
+  if [ "$stale_after" -gt 0 ] && [ "$b" -ge "$stale_after" ]; then
+    say ".ai/status.md は、最後に更新してからコミット $b 件ぶん古くなっています。内容が実態と合っているか、コミット履歴でも確かめてください。"
+  fi
+  excerpt=$(head -n 40 .ai/status.md)
+  working=$(awk '
+    /^#+[ \t]*作業中/ || /^#+.*<!--[ \t]*ws:working[ \t]*-->/ {f=1; next}
+    /^#/ {f=0}
+    f && /^[ \t]*[-*][ \t]+/ {
+      s=$0; sub(/^[ \t]*[-*][ \t]+/,"",s); sub(/[ \t]+$/,"",s)
+      # "none" is なし, -, or in any language a line that is all in parentheses
+      if (s != "" && s !~ /^(なし|-)$/ && s !~ /^(（|\().*(）|\))$/) print
+    }' .ai/status.md)
+  # the jobs written as running go on without the session; what watched them does not
+  jobs=$(awk '
+    { l = $0; gsub(/<!--[^>]*-->/, "", l) }
+    /^#+[ \t]*動いている処理/ || /^#+.*<!--[ \t]*ws:jobs[ \t]*-->/ {f=1; next}
+    /^#/ {f=0}
+    f && l ~ /^[-*][ \t]+/ {
+      sub(/^[-*][ \t]+/, "", l); sub(/[ \t]+$/, "", l)
+      if (l != "" && l !~ /^(なし|-)$/ && l !~ /^(（|\().*(）|\))$/) n++
+    }
+    END { print n + 0 }' .ai/status.md)
+  rest=""
+  [ "$jobs" -gt 0 ] && rest="
+
+status.md の「動いている処理」に $jobs 件あります。今も動いているかを確かめ、見張りがなければ見張りだけを始め直してください（処理は始め直さない）。"
+  [ -n "$working" ] && rest="$rest
+
+status.md の「作業中」に以下の記載があります。他の環境で作業中、または前回の終了処理漏れの可能性があります。
+$working"
+  k=$(knowledge)
+  [ -n "$k" ] && rest="$rest
+
+$k"
+  # WS_START_CHARS: the whole report has to fit in that many characters (the start context of a
+  # session, where the instructions come first). Then only the lines of status.md from the top
+  # that fit are shown, and the agent is told to read the file; everything else is short.
+  room=$(num "${WS_START_CHARS:-0}")
+  title=".ai/status.md（先頭 40 行）:"
+  if [ "$room" -gt 0 ]; then
+    left=$((room - $(chars "$out$rest") - 50))
+    if [ "$(chars "$excerpt")" -gt "$left" ]; then
+      excerpt=$(printf '%s\n' "$excerpt" | fit "$left")
+      title=".ai/status.md（長いため先頭の一部。続きは最初にファイルを読む）:"
+    fi
+  fi
+  if [ -n "$excerpt" ]; then
+    say "
+$title
+$excerpt"
+  else
+    say ".ai/status.md は長いため、ここに入っていません。最初に読んでください。"
+  fi
+  [ -n "$rest" ] && out="$out$rest"
+else
+  say ".ai/status.md が見つかりません。"
+  k=$(knowledge)
+  [ -n "$k" ] && say "
+$k"
+fi
+finish

@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Antigravity's side of the hooks of a work. It reads what `agy` sends on stdin, asks the
+# common scripts (roles/common/plugins/), and answers in the form Antigravity wants. What is
+# checked and said is the same for every harness; only this translation is Antigravity's.
+#   hook start   SessionStart: the state of the work and the instructions, as a system message.
+#                Antigravity reads AGENTS.md but does not follow the @ lines in it, so the text
+#                of the files they name is passed here, also for those inside the work folder.
+#   hook guard   PreToolUse (every tool): deny a tool that changes a file at a path that may
+#                not be written. Nothing is printed otherwise: any answer, even an empty one,
+#                would take the place of Antigravity's own review of the tool call.
+#   hook stop    Stop: save a redacted copy of the conversation, then say what is left undone
+#                (the agent goes on with it once).
+#   hook status  SessionStart in the environment's folder: what `scripts/ws status` reports
+# Always exits 0.
+ev=${1:-}
+input=$(cat 2>/dev/null)
+. "$(cd -P "$(dirname "$0")" && pwd)/../hooklib.sh"
+
+cwd=$(jget cwd workspacePaths.0); cwd=${cwd:-$(pwd)}
+proj=$(work_of "$cwd"); proj=${proj:-$cwd}
+export WS_PROJECT_DIR=$proj
+
+# The id of this conversation, kept beside the work's git files: scripts/ws sessions restore
+# goes on with it after the PC was restarted (agy's own --continue does not look at the folder).
+keep_conversation() {
+  local id gd
+  id=$(jget conversationId | tr -cd 'A-Za-z0-9_.-')
+  gd=$(git -C "$proj" rev-parse --absolute-git-dir 2>/dev/null)
+  [ -n "$id" ] && [ -n "$gd" ] && printf '%s\n' "$id" > "$gd/ws-conversation.antigravity" 2>/dev/null
+  return 0
+}
+
+told() { json_of injectSteps.0.systemMessage.systemMessage "$1"; }   # a system message for the agent
+
+# The paths a tool call would change, one per line: for a tool whose name says it writes, what
+# its arguments name as a file.
+changed() {
+  local name
+  name=$(jget toolCall.name)
+  case $name in
+    *write*|*replace*|*edit*|*delete*|*remove*|*move*|*rename*|*create*|*patch*|*append*) ;;
+    *) return 0 ;;
+  esac
+  jget toolCall.args.Path; jget toolCall.args.TargetFile; jget toolCall.args.AbsolutePath
+  jget toolCall.args.FilePath; jget toolCall.args.Destination; jget toolCall.args.DestinationPath
+}
+
+case $ev in
+  start)
+    keep_conversation
+    msg=$(WS_SESSION_ID=$(jget conversationId) WS_TRANSCRIPT=$(jget transcriptPath) WS_CONTEXT_INLINE=all "$plug/session-context" "$proj")
+    [ -n "$msg" ] && told "$msg" ;;
+  guard)
+    changed | while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      case $f in /*) ;; *) f=$cwd/$f ;; esac
+      if ! why=$("$plug/hooks/guard-paths.sh" --check "$f" 2>&1 >/dev/null); then
+        json_of decision deny reason "$why"
+        break
+      fi
+    done ;;
+  stop)
+    sid=$(jget conversationId); tp=$(jget transcriptPath)
+    keep_conversation
+    [ -n "$sid" ] && [ -f "$tp" ] && "$plug/hooks/save-transcript.sh" "$sid" "$tp" >/dev/null
+    msg=""
+    [ "$(jget continuationActive)" = true ] || msg=$("$plug/work-state" stop "$proj" 2>/dev/null)
+    # Said once: Antigravity does not always tell that it is already going on after a stop, and
+    # an agent that cannot do what is asked would be sent back without end. What was said last
+    # in this conversation is kept beside git's own files, outside what the work tracks.
+    if [ -n "$msg" ] && [ -n "$sid" ]; then
+      gd=$(git -C "$proj" rev-parse --absolute-git-dir 2>/dev/null)
+      last=${gd:-${TMPDIR:-/tmp}}/ws-stop.$sid
+      if [ "$(cat "$last" 2>/dev/null)" = "$msg" ]; then msg=""; else printf '%s\n' "$msg" > "$last" 2>/dev/null; fi
+    fi
+    if [ -n "$msg" ]; then json_of decision continue reason "$msg"; else json_of decision ""; fi ;;
+  status)
+    d=$cwd
+    while [ "$d" != / ] && [ ! -x "$d/scripts/ws" ]; do d=$(dirname "$d"); done
+    msg=$("$d/scripts/ws" status --session 2>/dev/null)
+    [ -n "$msg" ] && told "$msg" ;;
+esac
+exit 0

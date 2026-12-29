@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# What a session is told when it starts, as text: the work folder, where the harness keeps the
+# conversation (when it said so), the instructions that do not fit, the report of
+# `work-state start` (git/sync state, status.md), the list of the environment's knowledge and
+# the instructions of the roles. The same for every harness; the harness's own side
+# (roles/common/harness/<name>/hook) reads what the harness sent and hands this text back in
+# the form the harness wants.
+#   session-context [<project-dir>]
+#   WS_SESSION_ID, WS_TRANSCRIPT   the conversation, as the harness named it (optional)
+#   WS_CONTEXT_CHARS               how many characters the harness takes (default 9000)
+#   WS_CONTEXT_INLINE=all          also pass the text of the files AGENTS.md names with @ that
+#                                  are inside the work folder (for a harness that does not
+#                                  follow @ at all)
+#   WS_CONTEXT_UNREAD=1            print only the instructions that do not fit (scripts/ws check)
+#
+# The instructions behind the .roles links are outside the work folder, and a harness does not
+# always load them by itself (Claude Code wants an approval for an @import whose real path is
+# outside, and for a symlink never asks for one), so their text is passed here. An instruction
+# that does not fit in the limit is named near the top, for the agent to read it itself. The
+# list of the environment's knowledge is added only when the instructions left room for it.
+proj=${1:-${WS_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$(pwd)}}}
+cd "$proj" 2>/dev/null || exit 0
+here=$(dirname "$0")
+
+msg="作業フォルダ: $proj"
+sid=${WS_SESSION_ID:-}
+tp=${WS_TRANSCRIPT:-}
+# as long as a harness's own are, so that what fits is the same as at a start
+[ "${WS_CONTEXT_UNREAD:-}" = 1 ] && sid=$(printf '%036d' 0) && tp=$HOME/$(printf '%0120d' 0)
+if [ -n "$sid" ] && [ -n "$tp" ]; then
+  msg="$msg
+このセッションの会話記録（session-end で保存に使う）: session_id=$sid transcript_path=$tp"
+fi
+
+len() { # text -> number of characters
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$1" | jq -Rs 'length' 2>/dev/null
+  elif command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$1" | python3 -I -c 'import sys; print(len(sys.stdin.buffer.read().decode("utf-8", "replace")))' 2>/dev/null
+  fi
+}
+# The @imports of AGENTS.md that lead out of the work folder (with WS_CONTEXT_INLINE=all, every
+# one), in the order they are written.
+outside() {
+  local here f d
+  here=$(pwd -P)
+  [ -f AGENTS.md ] || return 0
+  sed -n 's/^@\([^[:space:]]*\)[[:space:]]*$/\1/p' AGENTS.md | while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    d=$(cd -P "$(dirname "$f")" 2>/dev/null && pwd -P) || continue
+    case "$d/" in
+      "$here"/*) [ "${WS_CONTEXT_INLINE:-}" = all ] && printf '%s\n' "$f" ;;
+      *) printf '%s\n' "$f" ;;
+    esac
+  done
+}
+limit=${WS_CONTEXT_CHARS:-9000}
+# The instructions come first; the state of the work is told in what is left (of status.md, the
+# lines from the top that fit: the agent can read the file itself), and needs at least this much.
+state_min=1500
+used=$(len "$msg")
+loaded="" unread=""
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  body=$(cat "$f" 2>/dev/null)
+  n=$(len "$body")
+  case $n in ''|*[!0-9]*) n=$limit ;; esac
+  if [ $((${used:-0} + n + 200 + state_min)) -le "$limit" ]; then
+    used=$((${used:-0} + n + 200))
+    loaded="$loaded
+
+===== $f =====
+$body"
+  else
+    unread="$unread $f"
+  fi
+done < <(outside)
+[ "${WS_CONTEXT_UNREAD:-}" = 1 ] && { echo ${unread:-}; exit 0; }
+[ -n "$unread" ] && msg="$msg
+次の指示は、長いためここに入っていません。最初に読んでください:$unread"
+state=$(WS_KNOWLEDGE_BYTES=0 WS_START_CHARS=$((limit - ${used:-0} - 100)) "$here/work-state" start "$proj" 2>/dev/null)
+n=$(len "$state")
+case $n in ''|*[!0-9]*) n=$limit ;; esac
+used=$((${used:-0} + n))
+know=$("$here/work-state" knowledge "$proj" 2>/dev/null)
+[ -n "$state" ] && msg="$msg
+$state"
+if [ -n "$know" ]; then
+  n=$(len "$know")
+  case $n in ''|*[!0-9]*) n=$limit ;; esac
+  room=$((limit - ${used:-0} - 100))
+  if [ "$n" -gt "$room" ] && [ "$room" -gt 0 ]; then
+    # what is left after the instructions is the limit: names only, or the number of pages
+    # (a byte is never more than a character, so what fits in bytes fits)
+    know=$(WS_KNOWLEDGE_BYTES=$room "$here/work-state" knowledge "$proj" 2>/dev/null)
+    n=$(len "$know")
+    case $n in ''|*[!0-9]*) n=$limit ;; esac
+  fi
+  if [ -n "$know" ] && [ "$n" -le "$room" ]; then
+    msg="$msg
+
+$know"
+  else
+    msg="$msg
+
+環境の知識（.knowledge/）の一覧は、長いためここに入っていません。表示するには: .roles/common/plugins/work-state knowledge"
+  fi
+fi
+[ -n "$loaded" ] && msg="$msg
+
+ロールの指示（AGENTS.md が @ で指しているファイルの本文。ここにあるものは、開き直さなくてよい）:$loaded"
+
+printf '%s\n' "$msg"
+exit 0

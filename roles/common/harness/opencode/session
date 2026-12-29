@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Whether a running `opencode` is a session with a person, and in which folder (contract:
+# harness/README.md, "session"). Its process does not tell which conversation is on the screen
+# (a server of its own holds them all), so the last one of the folder is taken.
+. "$(cd -P "$(dirname "$0")" && pwd)/../hooklib.sh"
+pid=$1; shift
+d=$(proc_folder "$pid")
+w=$(first_word "--server --session -s --prompt --log-level --completions" "$@")
+if [ -n "$w" ] && [ "$w" != mini ]; then
+  # a folder to open; anything else is a command such as `opencode run`
+  case $w in /*) ;; *) w=$d/$w ;; esac
+  [ -d "$w" ] || exit 1
+  d=$(cd -P "$w" && pwd -P)
+fi
+printf -- '-\t%s\t-\n' "$d"

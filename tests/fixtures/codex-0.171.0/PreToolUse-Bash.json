@@ -1,0 +1,1 @@
+{"session_id": "00000000-0000-7000-8000-000000000001", "turn_id": "00000000-0000-7000-8000-000000000002", "transcript_path": "@TRANSCRIPT@", "cwd": "@WORK@", "hook_event_name": "PreToolUse", "model": "gpt-6-luna", "permission_mode": "bypassPermissions", "tool_name": "Bash", "tool_input": {"command": "pwd"}, "tool_use_id": "exec-104b58c8-954c-4c1b-925f-dca36db62b02"}

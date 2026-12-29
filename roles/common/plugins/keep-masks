@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# keep-masks <file> <base> : keep in <file> (a new save of a conversation, already redacted) what
+# was masked in the earlier save of the same conversation (<base>[.partNN].<ext>[.gz], as it is
+# on disk and as it is committed). A value masked by hand is not found by the detection rules,
+# so saving the conversation again would bring it back in plain text.
+# A line of <file> is replaced by the earlier line when the earlier line has more masks and is
+# the same line apart from them (each mask stands for some text). Lines are compared at the same
+# place, or close to it (a save may add or move a few lines). Changes <file> in place; says on
+# stderr how many lines it kept. Exits 1 only when it cannot read <file>.
+import gzip, os, re, subprocess, sys
+
+MASK = re.compile(r"REDACTED(?::[A-Za-z0-9_.-]+)*|REMOVED:[A-Za-z0-9_.:-]+")
+NEAR = 40
+
+def fail(msg):
+    sys.stderr.write("keep-masks: %s\n" % msg)
+    sys.exit(1)
+
+if len(sys.argv) != 3:
+    fail("usage: keep-masks <file> <base>")
+path, base = sys.argv[1:3]
+try:
+    new = open(path, "rb").read().decode("utf-8", errors="surrogateescape").split("\n")
+except OSError as e:
+    fail(str(e))
+
+name = re.compile(re.escape(os.path.basename(base)) + r"(\.part(\d{2,}))?\.(jsonl|json)(\.gz)?$")
+
+def joined(items):
+    # items: (part number, gzipped, bytes); the parts concatenate back to the text
+    out = b""
+    for _, gz, data in sorted(items, key=lambda x: x[0]):
+        try:
+            out += gzip.decompress(data) if gz else data
+        except OSError:
+            return ""
+    return out.decode("utf-8", errors="surrogateescape")
+
+def on_disk():
+    d = os.path.dirname(base) or "."
+    items = []
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return ""
+    for n in names:
+        m = name.fullmatch(n)
+        if m:
+            try:
+                items.append((int(m.group(2) or 0), bool(m.group(4)), open(os.path.join(d, n), "rb").read()))
+            except OSError:
+                pass
+    return joined(items)
+
+def committed():
+    d = os.path.dirname(base) or "."
+    def git(*a):
+        return subprocess.run(["git", "-C", d] + list(a), capture_output=True).stdout
+    items = []
+    for n in git("ls-files", "--full-name", "-z", ".").decode("utf-8", "surrogateescape").split("\0"):
+        m = name.fullmatch(os.path.basename(n))
+        if m:
+            items.append((int(m.group(2) or 0), bool(m.group(4)), git("show", "HEAD:" + n)))
+    return joined(items)
+
+def same_but_masked(old, line):
+    pieces = MASK.split(old)
+    return re.fullmatch("(?s)" + ".+?".join(re.escape(p) for p in pieces), line) is not None
+
+kept = 0
+for text in (committed(), on_disk()):
+    if not text:
+        continue
+    old = text.split("\n")
+    masked = [MASK.search(o) is not None for o in old]
+    for i, line in enumerate(new):
+        if i < len(old) and old[i] == line:
+            continue
+        n = len(MASK.findall(line))
+        for j in [i] + [k for d in range(1, NEAR + 1) for k in (i - d, i + d)]:
+            if 0 <= j < len(old) and masked[j] and old[j] != line and len(MASK.findall(old[j])) > n \
+                    and same_but_masked(old[j], line):
+                new[i] = old[j]
+                kept += 1
+                break
+
+if kept:
+    open(path, "wb").write("\n".join(new).encode("utf-8", errors="surrogateescape"))
+    sys.stderr.write("keep-masks: kept the masks of %d line(s) from the earlier save\n" % kept)

@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Claude Code's side of a run with nobody present (scripts/ws run): how a session is started
+# and gone on with, how what the run allows is said to Claude Code, and how what Claude Code
+# reports is read. What a run is, when it stops and what it records is scripts/ws's; nothing of
+# that is here.
+#   run args <arg>...    exit 1, naming the argument, when one of the arguments the user wants
+#                        passed on is one the run decides itself
+#   run notes            lines for the request: how files are changed and read in this harness
+#   run session [<arg>...]   start one session in the current directory (the work folder) and
+#                        become it; what it reports goes to stdout. From the environment:
+#                          WS_RUN_PROMPT   the request
+#                          WS_RUN_FROM     the conversation to go on in, as a copy (first session)
+#                          WS_RUN_RESUME   the conversation to go on in (later sessions)
+#                          WS_RUN_CMDS     commands allowed, one per line ("<command> *": what starts so)
+#                          WS_RUN_DIRS     directories outside the work that may be written, one per line
+#                          WS_RUN_TOOLS    tools of the harness allowed besides, one per line
+#                          WS_ROLES_COMMON roles/common of the environment (the hooks run from there)
+#   run result <file> <project-dir>   what `run session` reported, tab-separated: error
+#                        (true/false), turns, cost in USD, seconds, number of denied operations,
+#                        the denied operations (" ¦ " between them, paths in the work folder
+#                        written from the work folder; "-" when there are none), the id of the
+#                        conversation ("-" when unknown). Then the report of the session, from
+#                        the second line on.
+here=$(cd -P "$(dirname "$0")" && pwd)
+. "$here/../hooklib.sh"
+result() { # file project-dir
+  if command -v jq >/dev/null 2>&1; then
+    jq -r --arg p "$2/" --arg q "$(cd "$2" && pwd -P)/" '([((.is_error // false) | tostring), (.num_turns // 0), ((.total_cost_usd // 0) * 10000 | round / 10000),
+            ((.duration_ms // 0) / 1000 | round), ((.permission_denials // []) | length),
+            ([(.permission_denials // [])[] | (.tool_name | tostring) + ": " +
+              ((.tool_input.command // .tool_input.file_path // .tool_input.notebook_path // .tool_input.url // .tool_input.query // (.tool_input | tojson))
+               | tostring | split($q) | join("") | split($p) | join("") | gsub("[\\t\\r\\n]+"; " ") | .[0:120])] | join(" ¦ ") | if . == "" then "-" else . end),
+            (.session_id // "-")] | map(tostring) | join("\t")), (.result // "")' "$1" 2>/dev/null
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c '
+import json, math, re, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+def what(x):
+    i = x.get("tool_input")
+    v = None
+    if isinstance(i, dict):
+        for k in ("command", "file_path", "notebook_path", "url", "query"):
+            if i.get(k) is not None and i.get(k) is not False:
+                v = i[k]
+                break
+    if v is None:
+        v = json.dumps(i, ensure_ascii=False, separators=(",", ":"))
+    v = str(v).replace(sys.argv[3], "").replace(sys.argv[2], "")
+    return "%s: %s" % (x.get("tool_name"), re.sub(r"[\t\r\n]+", " ", v)[:120])
+def half_up(x):
+    return int(math.floor(x + 0.5))
+den = d.get("permission_denials") or []
+cost = ("%.4f" % (half_up((d.get("total_cost_usd") or 0) * 10000) / 10000.0)).rstrip("0").rstrip(".") or "0"
+print("\t".join(str(v) for v in ("true" if d.get("is_error") else "false", d.get("num_turns") or 0, cost,
+                                 half_up((d.get("duration_ms") or 0) / 1000.0), len(den),
+                                 " ¦ ".join(what(x) for x in den) or "-", d.get("session_id") or "-")))
+print(d.get("result") or "")
+' "$1" "$2/" "$(cd "$2" && pwd -P)/" 2>/dev/null
+  fi
+}
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case $cmd in
+  args)
+    # what would lift the limits of the run is not passed on
+    for a in "$@"; do
+      case $a in
+        -p|--print|-c|--continue|-r|--resume|--resume=*|--fork-session|--bare|--safe-mode|--verbose|--add-dir|--add-dir=*|--settings|--settings=*|--setting-sources|--setting-sources=*|--permission-mode|--permission-mode=*|--permission-prompt*|--allowedTools|--allowedTools=*|--allowed-tools|--allowed-tools=*|--disallowedTools|--disallowedTools=*|--disallowed-tools|--disallowed-tools=*|--tools|--tools=*|--output-format|--output-format=*|--input-format|--input-format=*|--dangerously-*|--allow-dangerously-*)
+          printf '%s\n' "$a"; exit 1 ;;
+      esac
+    done ;;
+  ready|after)
+    ;;   # nothing this machine has to have beyond the command, nothing left to do after a session
+  notes)
+    cat <<'NOTES'
+- ファイルを作る・変えるのは Write・Edit のツール。ファイルを変えるシェルのコマンド（mkdir、cp、mv、rm、sed -i、git mv、git rm など）は拒否される。ファイルの移動と削除は .roles/common/plugins/work-files mv <from> <to> と .roles/common/plugins/work-files rm <file>...
+- 作業フォルダの外（.roles/、.knowledge、input/refs/ のリンクの先を含む）を読めるのは、Read・Glob・Grep のツール。シェルのコマンドでは読めない。
+- 作業のスキル（session-end など）は、このセッションのスキルの一覧に出ない（作業フォルダの設定を読まないため）。スキルの内容は .claude/skills/<名前>/SKILL.md にあるので、Read で読んで、そのとおりに行う。
+NOTES
+    ;;
+  session)
+    # Reading, the web, and the editing tools in the work folder and in the places allowed; shell
+    # commands only as listed (the permission mode is the default one, not acceptEdits).
+    tools=(Read Glob Grep WebSearch WebFetch "Edit(/$(pwd -P)/**)")
+    while IFS= read -r a; do
+      [ -n "$a" ] && tools+=("Edit(/$a/**)")
+    done <<LIST
+${WS_RUN_DIRS:-}
+LIST
+    while IFS= read -r a; do
+      case $a in
+        "") ;;
+        *" *") tools+=("Bash(${a%" *"}:*)") ;;
+        *) tools+=("Bash($a)") ;;
+      esac
+    done <<LIST
+${WS_RUN_CMDS:-}
+LIST
+    while IFS= read -r a; do
+      [ -n "$a" ] && tools+=("$a")
+    done <<LIST
+${WS_RUN_TOOLS:-}
+LIST
+    # The hooks of a work, run from the environment instead of through the links of the work; no
+    # settings file is read (neither the user's nor the work's).
+    settings=$(sed 's|\\"[$]CLAUDE_PROJECT_DIR\\"/[.]roles/common/|\\"$WS_ROLES_COMMON\\"/|g' "$here/files/.claude/settings.json")
+    args=(-p "${WS_RUN_PROMPT:-}" --output-format json --permission-mode default --setting-sources "" --settings "$settings")
+    if [ -n "${WS_RUN_RESUME:-}" ]; then
+      args+=(--resume "$WS_RUN_RESUME")
+    elif [ -n "${WS_RUN_FROM:-}" ]; then
+      args+=(--resume "$WS_RUN_FROM" --fork-session)
+    fi
+    # the work's settings are not read, so its model is passed; a conversation gone on with keeps its own
+    if [ -z "${WS_RUN_RESUME:-}${WS_RUN_FROM:-}" ] && ! names_model "$@"; then
+      m=$("$here/model" .) && [ -n "$m" ] && args+=(--model "$m")
+    fi
+    unset WS_RUN_PROMPT WS_RUN_FROM WS_RUN_RESUME WS_RUN_CMDS WS_RUN_DIRS WS_RUN_TOOLS
+    # Denied whatever the lists say: what would start other sessions or reach into them.
+    exec claude "${args[@]}" "$@" --disallowedTools CronCreate CronDelete RemoteTrigger SendMessage --allowedTools "${tools[@]}" ;;
+  result)
+    result "$1" "$2"
+    ;;
+  *) echo "usage: run args|ready|notes|session|result|after" >&2; exit 2 ;;
+esac

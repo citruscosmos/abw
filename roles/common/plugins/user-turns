@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# user-turns [--count] <sessions-dir> [<since>] : what the user said in the saved transcripts
+# (.ai/sessions). These are the places where a person stepped in, so a retrospective starts here.
+#   default   one block per session: "== <date> <id>（ユーザーの発言 N 回）", then one line per
+#             turn (cut at 300 characters)
+#   --count   one line per session: <date> TAB <id> TAB <number of turns>
+# A session's date is the one in its file name. With <since>, only the turns after it are
+# printed and counted, by the time of each turn, so that a conversation continued after <since>
+# is included. <since> is a time in UTC (YYYY-MM-DDTHH:MM:SSZ) or a date (YYYY-MM-DD, meaning the
+# end of that day); a turn without a time is placed at the end of its session's date. Sessions are
+# read in order, so that what a resumed session repeats is not counted twice. The format of
+# each harness is read by that harness's side (roles/common/harness/<name>/turns.py, for the
+# extension its harness.conf names as transcript), compressed or not, split into parts or not.
+# Sessions without a turn to print are left out.
+WS_HARNESS_DIR=$(cd -P "$(dirname "$0")/../harness" 2>/dev/null && pwd) exec python3 -I - "$@" <<'PY'
+import datetime, glob, gzip, json, os, re, sys, types
+
+args = sys.argv[1:]
+count = bool(args) and args[0] == "--count"
+if count:
+    args = args[1:]
+if not args:
+    sys.exit("usage: user-turns [--count] <sessions-dir> [<since>]")
+directory, since = args[0], (args[1] if len(args) > 1 else "")
+sys.stdout.reconfigure(encoding="utf-8")
+
+def end_of(day):  # YYYY-MM-DD -> the end of that day in local time, as a time
+    d = datetime.date.fromisoformat(day) + datetime.timedelta(days=1)
+    return datetime.datetime(d.year, d.month, d.day).astimezone()
+
+def parse_time(v):  # ISO text or milliseconds since the epoch -> aware time, or None
+    try:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return datetime.datetime.fromtimestamp(v / 1000, datetime.timezone.utc)
+        if isinstance(v, str) and v:
+            t = datetime.datetime.fromisoformat(v.replace("Z", "+00:00"))
+            return t if t.tzinfo else t.astimezone()
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+if since:
+    after = parse_time(since) if "T" in since else None
+    if after is None:
+        try:
+            after = end_of(since[:10])
+        except ValueError:
+            sys.exit(f"user-turns: not a time or a date: {since}")
+
+NAME = re.compile(r"^(\d{4}-\d{2}-\d{2})_(.+?)(?:\.part(\d+))?\.(jsonl|json)(?:\.gz)?$")
+sessions = {}  # (date, id, ext) -> [(part number, path)]
+for path in glob.glob(os.path.join(glob.escape(directory), "*")):
+    m = NAME.match(os.path.basename(path))
+    if not m:
+        continue
+    sessions.setdefault((m.group(1), m.group(2), m.group(4)), []).append((int(m.group(3) or 0), path))
+
+def read(parts):
+    data = b""
+    for _, path in sorted(parts):
+        try:
+            with (gzip.open(path, "rb") if path.endswith(".gz") else open(path, "rb")) as f:
+                data += f.read()
+        except (OSError, EOFError):
+            pass
+    return data.decode("utf-8", "replace")
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p.get("text") or "" for p in content
+                         if isinstance(p, dict) and p.get("type") == "text" and not p.get("synthetic"))
+    return ""
+
+# What the harness writes as a user entry without the user typing it: text that starts with a
+# tag (<system-reminder>, <local-command-stdout>, ...). A slash command (<command-name>) is kept.
+NOT_TYPED = re.compile(r"<(?!command-)[a-z][a-z-]*[ >]|Caveat: ")
+seen = set()  # a resumed session repeats the entries of the one it continues
+
+def lines_with(text, word):  # the lines that contain a word, in order, without splitting the rest
+    i, end = text.find(word), -1
+    while i >= 0:
+        if i > end:
+            start = text.rfind("\n", 0, i) + 1
+            end = text.find("\n", i)
+            if end < 0:
+                end = len(text)
+            yield text[start:end]
+        i = text.find(word, i + 1)
+
+# How each harness writes a conversation down is that harness's to read.
+h = types.SimpleNamespace(json=json, re=re, text_of=text_of, parse_time=parse_time, lines_with=lines_with,
+                          NOT_TYPED=NOT_TYPED, seen=seen)
+readers = {}  # extension -> the readers of the harnesses that save with it
+for conf in sorted(glob.glob(os.path.join(glob.escape(os.environ.get("WS_HARNESS_DIR") or ""), "*", "harness.conf"))):
+    code = os.path.join(os.path.dirname(conf), "turns.py")
+    try:
+        ext = [l.split("=", 1)[1].strip() for l in open(conf, encoding="utf-8") if l.startswith("transcript=")]
+        ns = {}
+        exec(compile(open(code, encoding="utf-8").read(), code, "exec"), ns)
+    except (OSError, SyntaxError):
+        continue
+    if ext and callable(ns.get("turns")):
+        readers.setdefault(ext[0], []).append(ns)
+
+def turns_of(ext, text):  # the reader that says the text is its own, else one that does not say
+    rs = readers.get(ext, [])
+    for ns in [r for r in rs if callable(r.get("mine"))]:
+        if ns["mine"](text):
+            return ns["turns"](text, h)
+    for ns in [r for r in rs if not callable(r.get("mine"))]:
+        return ns["turns"](text, h)
+    return []
+
+def written_before(parts, t):  # all files of a session last written before a time
+    try:
+        return all(os.path.getmtime(path) < t.timestamp() for _, path in parts)
+    except OSError:
+        return False
+
+# conversations the user decided not to keep (one id per line of .skip) are not material
+try:
+    skip = {l.strip() for l in open(os.path.join(directory, ".skip"), encoding="utf-8") if l.strip()}
+except OSError:
+    skip = set()
+
+for key in sorted(sessions):
+    date, sid, ext = key
+    if sid in skip:
+        continue
+    # a session saved before <since> has no turn after it (what a later session repeats from it
+    # keeps its earlier time)
+    if since and written_before(sessions[key], after):
+        continue
+    turns = turns_of(ext, read(sessions[key]))
+    if since:
+        try:
+            undated = end_of(date)
+        except ValueError:
+            undated = None
+        turns = [(w, t) for w, t in turns if (w or undated) and (w or undated) > after]
+    turns = [t for _, t in turns]
+    if not turns:
+        continue
+    if count:
+        print(f"{date}\t{sid}\t{len(turns)}")
+        continue
+    print(f"== {date} {sid}（ユーザーの発言 {len(turns)} 回）")
+    for t in turns:
+        t = " ".join(t.split())
+        print("- " + (t[:300] + "…" if len(t) > 300 else t))
+PY

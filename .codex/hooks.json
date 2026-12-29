@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          { "type": "command", "command": "d=$PWD; while [ \"$d\" != / ] && [ ! -x \"$d/scripts/ws\" ]; do d=$(dirname \"$d\"); done; \"$d/scripts/ws\" status --session", "timeout": 20 }
+        ]
+      }
+    ]
+  }
+}

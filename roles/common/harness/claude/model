@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# The model new conversations of a work start with (contract: harness/README.md, "model"): kept
+# in the work's .claude/settings.json, which goes before the user's own settings.
+. "$(cd -P "$(dirname "$0")" && pwd)/../hooklib.sh"
+w=$1; shift
+json_model "$w/.claude/settings.json" "$@"

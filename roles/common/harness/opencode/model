@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The model new conversations of a work start with (contract: harness/README.md, "model"): kept
+# in the work's opencode.json, as <provider>/<model>. OpenCode takes another model without a
+# word when it does not know the name.
+. "$(cd -P "$(dirname "$0")" && pwd)/../hooklib.sh"
+w=$1; shift
+case ${1-x/x} in ?*/?*) ;; *) echo "OpenCode のモデルは <プロバイダー>/<モデル> の形で書きます（一覧: opencode models）: $1" >&2; exit 1 ;; esac
+json_model "$w/opencode.json" "$@"
