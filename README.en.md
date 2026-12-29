@@ -2,20 +2,32 @@
 
 [日本語](README.md) | English
 
+[![tests](https://github.com/citruscosmos/abw/actions/workflows/tests.yml/badge.svg)](https://github.com/citruscosmos/abw/actions/workflows/tests.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) ![Platform: Linux | macOS](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-blue) ![Harness: Claude Code | OpenCode | Codex | Antigravity](https://img.shields.io/badge/harness-Claude%20Code%20%7C%20OpenCode%20%7C%20Codex%20%7C%20Antigravity-8A2BE2)
+
 **a**i-**b**unshin-**w**orkspace. Like the ninja art of *bunshin* (making copies of yourself), abw sets up an AI that acts in your place, one for each piece of work. Every time you hand over a job, the range your bunshin can carry on its own grows.
 
 > 🥷 → 🥷🥷🥷　Work you used to carry alone goes to your bunshin.
 
 You ask the harness you use (Claude Code, OpenCode, Codex, Antigravity) in plain words to carry out a piece of work — development, research, analysis, writing (called a "work" below). The background, the decisions and the progress stay in the work folder, so you can stop at any time and pick up where you left off, from another PC (Linux / macOS) or another harness.
 
-> **Language**: the rules, the skills and the output of the scripts are written in Japanese. The agent reads them and works with you in the language you choose ([details](#the-language-of-a-work)), so you do not need to read Japanese to use abw. This README is kept in both languages.
+> 🌐 **Language**: the rules, the skills and the output of the scripts are written in Japanese. The agent reads them and works with you in the language you choose ([details](#-the-language-of-a-work)), so you do not need to read Japanese to use abw. This README is kept in both languages.
 
-## What abw aims for
+| 📚 Contents | |
+| --- | --- |
+| 🚀 **Start** | [What abw aims for](#-what-abw-aims-for) · [How to use it](#-how-to-use-it-by-prompt) · [First setup (for agents)](#-for-agents-first-setup) · [Approval on first open](#-approval-on-first-open) |
+| 🏃 **Run** | [Retrospectives](#-retrospectives-the-loop-that-grows-autonomy-with-use) · [The list of works](#-the-list-of-works-which-work-is-waiting-for-what) · [Unattended runs](#-unattended-runs-making-progress-while-nobody-is-there) · [Environment knowledge](#-environment-knowledge-facts-kept-across-works) |
+| 🔧 **Adapt** | [The language of a work](#-the-language-of-a-work) · [The model of a work](#-the-model-of-a-work) · [Kinds of work and quality criteria](#-kinds-of-work-and-quality-criteria) · [Adding roles and skills](#-adding-roles-and-skills) |
+| 🔍 **Look closer** | [Layout](#-layout) · [How abw deals with harnesses](#-how-abw-deals-with-harnesses) · [What a work contains](#-what-a-work-contains) · [Reference: skills and commands](#-reference-skills-and-commands) · [Tests](#-tests) |
+| 🔐 **Use it safely** | [Handling secrets](#-handling-secrets) · [License and responsibility](#-license-and-responsibility) |
 
-1. **More autonomy with use**: the more work you do together with the AI, the wider the range it carries on its own. In the end the AI carries everything out by itself.
-2. **Two tiers**: what works in every environment goes into abw and the `common` role. What belongs to one environment goes into a role added to that environment's clone.
-3. **Stop and continue**: the information of a work (background, premises, inputs and outputs, progress) lives in the work folder. You can stop and resume freely, and switch the harness as the situation asks (supported now: Claude Code, OpenCode, Codex and Antigravity).
-4. **High criteria, free methods**: every kind of work, from development (requirements and design, implementation, verification, operations) through research, planning and documents to the practical work of a company (money and records, rules and procedures, dealing with people), has quality criteria. How to do it is not fixed: the more capable agents become, the more a fixed method holds them back.
+## 🎯 What abw aims for
+
+| | |
+| --- | --- |
+| 🌱 **More autonomy with use** | the more work you do together with the AI, the wider the range it carries on its own. In the end the AI carries everything out by itself. |
+| 🧅 **Two tiers** | what works in every environment goes into abw and the `common` role. What belongs to one environment goes into a role added to that environment's clone. |
+| 🔄 **Stop and continue** | the information of a work (background, premises, inputs and outputs, progress) lives in the work folder. You can stop and resume freely, and switch the harness as the situation asks (supported now: Claude Code, OpenCode, Codex and Antigravity). |
+| 🎓 **High criteria, free methods** | every kind of work, from development (requirements and design, implementation, verification, operations) through research, planning and documents to the practical work of a company (money and records, rules and procedures, dealing with people), has quality criteria. How to do it is not fixed: the more capable agents become, the more a fixed method holds them back. |
 
 Changes to abw are judged against these four.
 
@@ -23,7 +35,7 @@ Changes to abw are judged against these four.
 - A rule says what must hold, not how to do it. What everyone has to share for stop, resume and switching to work (where state lives, the folder layout, the handling of secrets) is fixed as a convention.
 - Rules that a mechanism now covers, and rules no longer needed, are removed.
 
-## How to use it (by prompt)
+## 💬 How to use it (by prompt)
 
 abw is not something you use by learning commands. **You ask the harness you use, in words**, and the agent carries it out, asking what it needs to confirm. This holds from making your own environment, through creating works, to daily operation.
 
@@ -31,14 +43,15 @@ Any harness abw supports will do. The same words work in each.
 
 | Harness | Support |
 | --- | --- |
-| Claude Code | Supported |
-| OpenCode (2.0 or later) | Supported |
-| Codex | Supported (unattended runs where Codex's sandbox works) |
-| Antigravity | Supported (unattended runs are not) |
+| Claude Code | ✅ Supported |
+| OpenCode (2.0 or later) | ✅ Supported |
+| Codex | ✅ Supported (unattended runs where Codex's sandbox works) |
+| Antigravity | ✅ Supported (unattended runs are not) |
 
-> **Note**: So far, abw has been checked and used for day-to-day work mostly on Claude Code. OpenCode, Codex and Antigravity are implemented and have passed basic checks, but have little track record in real use yet. If something does not work, please open an issue.
+> [!NOTE]
+> So far, abw has been checked and used for day-to-day work mostly on Claude Code. OpenCode, Codex and Antigravity are implemented and have passed basic checks, but have little track record in real use yet. If something does not work, please open an issue.
 
-To see which harnesses are supported and which are on this PC, ask "show me the supported harnesses" in the environment folder (`scripts/ws harness`). How abw treats a harness is in [How abw deals with harnesses](#how-abw-deals-with-harnesses).
+To see which harnesses are supported and which are on this PC, ask "show me the supported harnesses" in the environment folder (`scripts/ws harness`). How abw treats a harness is in [How abw deals with harnesses](#-how-abw-deals-with-harnesses).
 
 The whole flow has three tiers. abw itself is not kept on your PC. You make your own environment straight from abw, and create roles and works inside it.
 
@@ -60,6 +73,7 @@ The agent checks the other tools (git, gh, gitleaks, pre-commit, python3 and so 
 
 ### 1. Make your environment and its first role
 
+> [!WARNING]
 > **Do not use GitHub's Fork button.** A fork of a public repository is public: your list of works, your roles and your environment knowledge would be open to everyone. The request below makes a separate private repository.
 
 Start the harness in the folder where you want to keep things (for example `~/dev`) and ask:
@@ -71,7 +85,7 @@ Follow "For agents: first setup" in README.en.md.
 https://github.com/citruscosmos/abw
 ```
 
-The agent checks that the tools are there, confirms the repository name, its visibility (private by default), the location and the language of the environment (Japanese by default; [the language of a work](#the-language-of-a-work)), and the name of the first role, the works it is for and any rules to put in from the start (none is fine), and then makes the environment and the role. If a tool is missing, it tells you how to install it. The finished environment is connected like this:
+The agent checks that the tools are there, confirms the repository name, its visibility (private by default), the location and the language of the environment (Japanese by default; [the language of a work](#-the-language-of-a-work)), and the name of the first role, the works it is for and any rules to put in from the start (none is fine), and then makes the environment and the role. If a tool is missing, it tells you how to install it. The finished environment is connected like this:
 
 | Remote | Points to | Used for |
 | --- | --- | --- |
@@ -80,9 +94,9 @@ The agent checks that the tools are there, confirms the repository name, its vis
 
 You do not change abw. Rules and skills of your own go into your environment ([how upstream and environments are divided](#how-upstream-and-environments-are-divided)).
 
-**About the first role**: a new environment has only the `common` role, which applies to every work (and `example`, a sample of how to write one). So one role that fits the kind of work you want to hand over is made together with the environment (`roles/<name>/`; [Adding roles and skills](#adding-roles-and-skills)). It may start out nearly empty.
+**About the first role**: a new environment has only the `common` role, which applies to every work (and `example`, a sample of how to write one). So one role that fits the kind of work you want to hand over is made together with the environment (`roles/<name>/`; [Adding roles and skills](#-adding-roles-and-skills)). It may start out nearly empty.
 
-Roles are attached when a work is created. With a role attached, the rules and skills that a retrospective finds (so that you need not be asked next time) can be kept in that role, and they apply from the next work with the same role. Without a role, they can only go into `common`, which applies to every work, or stay with that one work. Facts useful across works are kept apart from roles, in the environment knowledge ([Environment knowledge](#environment-knowledge-facts-kept-across-works)). When a new kind of work comes up, ask in the environment folder: "Please make a role for this environment. It is for works that 〈…〉." (the table in 4).
+Roles are attached when a work is created. With a role attached, the rules and skills that a retrospective finds (so that you need not be asked next time) can be kept in that role, and they apply from the next work with the same role. Without a role, they can only go into `common`, which applies to every work, or stay with that one work. Facts useful across works are kept apart from roles, in the environment knowledge ([Environment knowledge](#-environment-knowledge-facts-kept-across-works)). When a new kind of work comes up, ask in the environment folder: "Please make a role for this environment. It is for works that 〈…〉." (the table in 4).
 
 To keep environments apart by kind of work or by organisation, ask the same with another name. You can make as many environments as you like.
 
@@ -110,7 +124,7 @@ Open the harness in the work folder and say what you want done. At the start of 
 | --- | --- | --- |
 | Pick up where you left off | "Please continue." | Goes on from "次にやること" (what to do next) in `.ai/status.md` |
 | Stop for today | "That's all for today." | Updates the state and the log, commits and pushes (`session-end`) |
-| Keep going while you are away | "Carry on unattended from here." | Writes down what remains and starts an unattended run as the continuation of this conversation (`run-unattended`; Claude Code only; [unattended runs](#unattended-runs-making-progress-while-nobody-is-there)) |
+| Keep going while you are away | "Carry on unattended from here." | Writes down what remains and starts an unattended run as the continuation of this conversation (`run-unattended`; Claude Code only; [unattended runs](#-unattended-runs-making-progress-while-nobody-is-there)) |
 | Finish the work | "This work is complete." | Checks that the completion conditions hold and leaves the state behind. Closing is asked for in the environment folder (4) |
 
 The agent writes what needs your answer under "ユーザー待ち" (waiting for the user) in `.ai/status.md` and goes ahead with whatever does not depend on the answer. What you have answered once stays in `.ai/decisions.md` and is not asked again.
@@ -130,7 +144,7 @@ Open the harness in the environment folder and ask. At the start of a session, w
 | Continue on another PC | "Fetch the works I don't have here." "Bring all works up to date." | Clones works, brings them up to date (`ws-clone`, `ws-pull`) |
 | Rename, tidy up | "Rename 〈work〉 to 〈new name〉." "Remove 〈work〉 from this PC." | `ws-rename`, `ws-remove` |
 | Take in updates of abw | "Take in the updates from upstream." | Takes them in and does what is needed on the side of the environment, the PC and existing works (`ws-update`, [MIGRATION.md](MIGRATION.md)) |
-| Add a role | "Please make a role for this environment. It is for works that 〈write internal research reports〉, with the rule 〈deliverables always come as PDF too〉." | Creates `roles/<name>/` ([adding roles and skills](#adding-roles-and-skills)) |
+| Add a role | "Please make a role for this environment. It is for works that 〈write internal research reports〉, with the rule 〈deliverables always come as PDF too〉." | Creates `roles/<name>/` ([adding roles and skills](#-adding-roles-and-skills)) |
 | Use a skill made in a work elsewhere | "Promote the 〈skill〉 skill of 〈work〉 to the 〈role〉 role." | `ws-promote` |
 | Check consistency | "Check that nothing is wrong with the environment." | `ws-check` |
 
@@ -141,7 +155,7 @@ The repository below is my environment, based on abw. Follow "For agents: first 
 〈URL of your environment's repository〉
 ```
 
-## For agents: first setup
+## 🤖 For agents: first setup
 
 This section is for the agent asked by the prompts above. It states the state to reach. You were asked for one of two things:
 
@@ -188,7 +202,7 @@ What to confirm and the steps are in `.claude/skills/personalize-workspace/SKILL
 
 OpenCode 2 reads a work's `AGENTS.md` and the `instructions` of `opencode.json` and does not read `CLAUDE.md`, so `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT`, recommended for 1.x, is not needed. Do not set `OPENCODE_DISABLE_CLAUDE_CODE` (the skills in `.claude/skills/` would no longer be read).
 
-## Layout
+## 🧱 Layout
 
 There are two layers.
 
@@ -240,7 +254,7 @@ For a setup where a business system keeps the works in a repository of each busi
   - Before and after an unattended session, that repository's `.pre-commit-config.yaml`, `.gitattributes`, git configuration and hooks are compared too.
   - `ws pull` and `ws clone` leave such works alone (taking in the repository brings them). After `ws remove` or `ws rename`, commit in that repository.
 
-## How abw deals with harnesses
+## 🔌 How abw deals with harnesses
 
 abw is not a tool that wraps a harness and presents it as something else. It places in the work folder the settings each harness officially reads (instructions, skills, hooks) and then uses the harness as it is.
 
@@ -249,11 +263,11 @@ abw is not a tool that wraps a harness and presents it as something else. It pla
 - It does not switch accounts.
 - Where the provider of a harness restricts a way of using it by kind of plan, abw does not support that way of using it.
 
-Which plan allows which use is decided by the provider of the harness. In particular, running a harness with nobody present ([unattended runs](#unattended-runs-making-progress-while-nobody-is-there)) is not always permitted on plans for individuals. Check the terms of your own plan before you use it.
+Which plan allows which use is decided by the provider of the harness. In particular, running a harness with nobody present ([unattended runs](#-unattended-runs-making-progress-while-nobody-is-there)) is not always permitted on plans for individuals. Check the terms of your own plan before you use it.
 
 What differs per harness is collected in `roles/common/harness/<name>/`; `scripts/ws` and the shared scripts do not know the name of any harness. What adding a harness must satisfy is in [roles/common/harness/README.md](roles/common/harness/README.md).
 
-## Retrospectives (the loop that grows autonomy with use)
+## 🔁 Retrospectives (the loop that grows autonomy with use)
 
 This turns what a person had to step in for (answering a question, correcting, having something redone) into something that is not asked next time. So that it runs without anyone remembering, the trigger is mechanical at all three levels.
 
@@ -272,7 +286,7 @@ This turns what a person had to step in for (answering a question, correcting, h
 - The trigger for taking in upstream updates appears in the same place. In an environment with an `upstream` remote, it shows how many commits `upstream/main` is ahead.
 - When this repository is opened in Claude Code, the SessionStart hook in `.claude/settings.json` runs `scripts/ws status`.
 
-## The list of works (which work is waiting for what)
+## 📋 The list of works (which work is waiting for what)
 
 This lets you see the whole picture without opening works one by one, however many there are. The state lives in each work's `.ai/status.md` and in git, not inside a conversation (session). The list is built from there, so it looks the same whether or not a session has ended and whichever harness was used.
 
@@ -285,7 +299,7 @@ This lets you see the whole picture without opening works one by one, however ma
 - `scripts/ws status` reports, in one line, the number of works waiting for the user and of stalled works when there are any (at the start of a session in this repository, and at the end of `ws new` / `ws pull` / `ws close`). It is not shown at the start of a session in a work folder.
 - When you ask for "the list of works" in this repository, the `ws-list` skill sums up the situation and delivers the answers it receives to "未整理" in that work's `.ai/decisions.md`. The next session opened in that work goes on without asking again.
 
-## Unattended runs (making progress while nobody is there)
+## 🌙 Unattended runs (making progress while nobody is there)
 
 The state of a work lives outside the conversation (`.ai/status.md`, `.ai/decisions.md`, git), and what needs an answer has a place of its own, "ユーザー待ち". So you can give instructions, leave, and look at the result in the list when you come back.
 
@@ -327,7 +341,7 @@ scripts/ws run 2026-01-15_sample --max 2 -- --model claude-haiku-5-5   # change 
   ```
 
 - Lines that let anything through (`run *`, a line with `*` in the middle, `write /`, the whole home directory, a place that contains this environment, `tool Bash` and the like) have no effect and are reported at run time and by `scripts/ws check`.
-- **Settings are passed from outside the work folder.** The hooks are taken directly from this environment's `roles/common`, and no settings file is read (neither the user's own `~/.claude/settings.json` nor the work's `.claude/settings.json`). Operations allowed in a session with a person present do not carry over to unattended sessions. Only the model set for the work is read by the run and passed on ([The model of a work](#the-model-of-a-work)).
+- **Settings are passed from outside the work folder.** The hooks are taken directly from this environment's `roles/common`, and no settings file is read (neither the user's own `~/.claude/settings.json` nor the work's `.claude/settings.json`). Operations allowed in a session with a person present do not carry over to unattended sessions. Only the model set for the work is read by the run and passed on ([The model of a work](#-the-model-of-a-work)).
 - **What it cannot change.** An unattended session cannot change what decides what is allowed and what runs by itself: `.claude/`, `.git/`, `.roles/`, `.knowledge/`, `.opencode/`, `opencode.json`, `.mcp.json`, `.gitattributes`, `.gitmodules`, `.pre-commit-config.yaml`, `.husky/`, `.gitleaksignore`, `.ai/runs.tsv`, `.ai/sessions/.skip`, and existing files in `input/`. These are compared before and after each session, and the run stops as an error if any changed.
 - Shell commands that change files (`mkdir`, `cp`, `mv`, `rm`, `sed -i`, `git mv`, `git rm` and so on) are refused unless listed. Moving and deleting are done with `.roles/common/plugins/work-files` (which handles only regular files in places that may be written).
 - Arguments that lift the limits (`--permission-mode`, `--settings`, `--allowedTools`, `--add-dir`, `--dangerously-skip-permissions` and so on) cannot be passed after `--`.
@@ -361,7 +375,7 @@ scripts/ws run 2026-01-15_sample "read this document" --only --timeout 1800 --re
 - `--recover`: a "作業中" entry and uncommitted changes left by an earlier run that stopped partway are put away (committed as they are) before starting. Without it, the run does not start, as before.
 - `--json`: prints the result as one line of JSON on stdout (everything else goes to stderr): why it stopped (`done`, `still`, `limit`, `timeout`, `unfinished`, `error`; `not_started` with the reason when it did not start), the number of sessions and the session ID, total turns, cost and seconds, the refused operations, the last report, "ユーザー待ち" and "次にやること", what was put away, whether the record was committed, whether it was pushed, and the commit it ended at. It works without jq or python3.
 
-## Environment knowledge (facts kept across works)
+## 🧠 Environment knowledge (facts kept across works)
 
 A place for what was learned in a work (about the target systems, tools, counterparts and fields; the causes of stumbles and their fixes; ways that worked), so that the next work can use it without finding it out again. Role instructions are "what to follow every time" and are read every time; knowledge is "facts needed only when relevant" and is read when needed.
 
@@ -377,7 +391,7 @@ A place for what was learned in a work (about the target systems, tools, counter
 - It cannot be changed from inside a work (the hook and the plugin refuse). A work writes to "未整理", and the retrospective brings it into the pages. Having a single writer prevents contradictions and duplicates.
 - The form of a page is in [knowledge/README.md](knowledge/README.md); what a page must satisfy is under "知識" (knowledge) in the quality criteria (the source can be traced, confirmed facts and guesses are kept apart, what the user decided is not rewritten by guesswork, what is out of date is removed).
 
-## The language of a work
+## 🌐 The language of a work
 
 Each work has a language the agent uses. The default is Japanese.
 
@@ -388,7 +402,7 @@ Each work has a language the agent uses. The default is Japanese.
 - **How the scripts read the records**: the headings of the records carry a mark that does not depend on the language (`## 次にやること <!-- ws:next -->`). The scripts find a section by its mark, so `## Next steps <!-- ws:next -->` and `## Siguiente tarea <!-- ws:next -->` read the same. "Nothing here" is an empty section or a line that is all in parentheses (`- (none)`, `- (ninguno)`).
 - **Existing works**: a heading without a mark is read by its Japanese name. `scripts/ws link` puts the marks on the Japanese headings.
 
-## The model of a work
+## 🧩 The model of a work
 
 You can set, per harness, which model new conversations start with. Without it they start with the model in your own settings of the harness.
 
@@ -406,7 +420,7 @@ You can set, per harness, which model new conversations start with. Without it t
 - **Unattended runs**: a run that starts a new conversation uses the work's model too (`scripts/ws run … -- --model <model>` goes before it).
 - **Existing works**: they do not change by themselves. `roles/common/harness/<harness>/model <work folder> <model>` writes it (without a model, it shows the current one).
 
-## Kinds of work and quality criteria
+## 🏅 Kinds of work and quality criteria
 
 How an agent works is not fixed; what the result must satisfy is given to it as quality criteria. The criteria common to every work are in the common rules, and the criteria per kind of work are one file per kind in `roles/common/references/quality/`.
 
@@ -430,7 +444,7 @@ How an agent works is not fixed; what the result must satisfy is given to it as 
 - **How coarse they are**: abw's kinds stay coarse enough to fit every environment. Criteria specific to a country's systems, a trade, internal rules or a type of deliverable are added in a role of the environment (`roles/<role>/references/quality/<name>.md`). Written in the same form, they can be chosen as kinds in the same way. They grow through retrospectives, and those that do not help are removed.
 - **Criteria, not restrictions**: criteria are for the agent to judge and meet by itself. What must always be stopped (where not to write, what an unattended run may do) is not put in criteria but in mechanisms such as hooks and scripts.
 
-## What a work contains
+## 📂 What a work contains
 
 - `AGENTS.md`: the instructions of the work (purpose and completion conditions, target repositories, rules of this work only). The `ws:roles` block at the top is rewritten by `ws link` (the rest is free to edit). `CLAUDE.md` only loads `@AGENTS.md`
 - `input/`: information from outside that the work is made from (files a person placed, material received in chat, material the AI looked up and saved; the AI may only add, and cannot change or delete once placed) / `work/`: what the AI is in the middle of making / `output/`: finished products only (the whole work is under git, so overwriting is fine; always commit after writing so changes are tracked; for separate versions use another name such as `YYYY-MM-DD_<content>_v2`)
@@ -453,7 +467,7 @@ The start hook also passes the text of the role instructions (`.roles/<role>/ins
 
 The Stop hook returns a reminder when something is left undone, so Claude may go on for one extra turn (`stop_hook_active` prevents an endless loop). The same holds for Codex and Antigravity. No end-of-turn notice is built in for OpenCode, so the check is made inside the `session-end` skill.
 
-## Approval on first open
+## 🔑 Approval on first open
 
 When a work folder is opened for the first time in Claude Code or OpenCode, you may be asked to approve running the hooks (`.claude/settings.json`) and plugins. Approve after checking what they are (the scripts under `.roles/common/harness/` and `.roles/common/plugins/`). In Codex, trust the work folder and then check and approve the hooks of the work (`.codex/hooks.json`) one by one in `/hooks` ([roles/common/harness/codex/README.md](roles/common/harness/codex/README.md)). In Antigravity, the hooks (`.agents/hooks.json`) run once the work folder is trusted ([roles/common/harness/antigravity/README.md](roles/common/harness/antigravity/README.md)). Without approval, the protection and recording by hooks do not run. So that Claude Code does not ask each time it reads inside `.roles/` or `.knowledge/`, `scripts/ws link` adds the environment's `roles/` and `knowledge/` to the work's `.claude/settings.local.json` (git-ignored; the paths are this PC's) as places it may read, with rules that deny changing them.
 
@@ -463,7 +477,7 @@ When a work folder is opened for the first time in Claude Code or OpenCode, you 
 - When it does not, the hooks are mostly not approved or the folder is not trusted. Give the approval above and open the session again.
 - If that does not help, ask in the environment folder: "Check that the environment has no problems" (`scripts/ws check`). For broken links: "Make the links of the works again" (`scripts/ws link --all`).
 
-## Handling secrets
+## 🔐 Handling secrets
 
 - Real keys and passwords are not written into files; use `.env` (outside git) or a password manager
 - gitleaks runs at commit time (`gitleaks git --pre-commit --staged --redact`). `.gitleaks.toml` is shared by all works; allowances for false positives are added there. A work finds it as `.roles/common/../../.gitleaks.toml`, so works in a `WS_HOME` place use the same one
@@ -472,7 +486,7 @@ When a work folder is opened for the first time in Claude Code or OpenCode, you 
 - In Claude Code, a session kept open for days is saved again at the end of a turn once `WS_SAVE_INTERVAL` seconds (default 1800; `0` turns it off) have passed since the last save (the other harnesses save at the end of every turn)
 - Claude Code's save runs apart from the hook, so that the hook's time limit does not cut it off (a large conversation takes tens of seconds to save). How far each conversation was saved is noted in the work's `.git/ws-save/`. `ws close`, `ws retro` and `ws run` first finish what is behind, for conversations whose original is still on this PC, and say so when they cannot
 
-## Reference: skills and commands
+## 📖 Reference: skills and commands
 
 When you ask by prompt, the agent uses the skills and commands below. Running them yourself gives the same result.
 
@@ -524,7 +538,7 @@ The `common` role always applies. `workspaces.txt` has the form `folder<TAB>URL<
 - **Remove** (`ws remove`): removes the folder from this PC. If there is no remote, or there are uncommitted changes, unpushed commits, stashes or unsorted records, it shows the reason and does not remove (the target repositories are checked the same way). `--force` skips this check. The tmux sessions of that work are ended too.
 - `ws check` warns about folders that are not in `workspaces.txt` and about lines with neither a folder nor a remote. The former is settled with `ws rename` or `ws remove`, the latter with `ws remove <folder> --forget`.
 
-## Adding roles and skills
+## 🧰 Adding roles and skills
 
 1. Make `roles/<role>/` (copy `roles/example`). At the top of `instructions.md`, put the instruction to write `[<role> 読込済]` (loaded)
 2. A skill is `roles/<role>/skills/<name>/SKILL.md` (with `name` and `description` in the frontmatter)
@@ -532,7 +546,7 @@ The `common` role always applies. `workspaces.txt` has the form `folder<TAB>URL<
 4. If works with that role should be allowed something in unattended runs (`scripts/ws run`), write it in `roles/<role>/unattended.allow`
 5. Check that `scripts/ws check` passes, and run `scripts/ws link --all` so that the works get it
 
-## Tests
+## 🧪 Tests
 
 ```bash
 bash tests/run.sh
@@ -540,7 +554,7 @@ bash tests/run.sh
 
 `gitleaks` is replaced with a stub for the tests, so neither gitleaks nor the network is needed.
 
-## License and responsibility
+## 📄 License and responsibility
 
 MIT License ([LICENSE](LICENSE)). This repository is provided as is, without warranty of any kind. The author is not liable for any malfunction or damage arising from its use.
 
