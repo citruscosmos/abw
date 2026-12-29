@@ -24,10 +24,10 @@ You ask the harness you use (Claude Code, OpenCode, Codex, Antigravity) in plain
 
 | | |
 | --- | --- |
-| 🌱 **More autonomy with use** | the more work you do together with the AI, the wider the range it carries on its own. In the end the AI carries everything out by itself. |
-| 🧅 **Two tiers** | what works in every environment goes into abw and the `common` role. What belongs to one environment goes into a role added to that environment's clone. |
-| 🔄 **Stop and continue** | the information of a work (background, premises, inputs and outputs, progress) lives in the work folder. You can stop and resume freely, and switch the harness as the situation asks (supported now: Claude Code, OpenCode, Codex and Antigravity). |
-| 🎓 **High criteria, free methods** | every kind of work, from development (requirements and design, implementation, verification, operations) through research, planning and documents to the practical work of a company (money and records, rules and procedures, dealing with people), has quality criteria. How to do it is not fixed: the more capable agents become, the more a fixed method holds them back. |
+| 🌱 **More autonomy with use** | The more work you do together with the AI, the wider the range it carries on its own. In the end the AI carries everything out by itself. |
+| 🧅 **Two tiers** | What works in every environment goes into abw and the `common` role. What belongs to one environment goes into a role added to that environment's clone. |
+| 🔄 **Stop and continue** | The information of a work (background, premises, inputs and outputs, progress) lives in the work folder. You can stop and resume freely, and switch the harness as the situation asks (supported now: Claude Code, OpenCode, Codex and Antigravity). |
+| 🎓 **High criteria, free methods** | Every kind of work, from development (requirements and design, implementation, verification, operations) through research, planning and documents to the practical work of a company (money and records, rules and procedures, dealing with people), has quality criteria. How to do it is not fixed: the more capable agents become, the more a fixed method holds them back. |
 
 Changes to abw are judged against these four.
 
