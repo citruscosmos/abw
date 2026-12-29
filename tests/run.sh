@@ -1833,7 +1833,7 @@ if command -v tmux >/dev/null 2>&1; then
   REC=$(git -C "$R" rev-parse --absolute-git-dir 2>/dev/null || echo "$R/.git")/ws-sessions.tsv
   # Harnesses that say how they were started, keep what the real ones keep while they run (with
   # FAKE_ID, or an id they are told to go on with), and stay. FAKE_REMOTE: reachable from other
-  # devices. FAKE_CHILD: starts another harness itself.
+  # devices. FAKE_CHILD: starts another harness itself (one: the child is not told to do so too).
   FK=$TMP/fakeh; mkdir -p "$FK"; CH=$TMP/chome; mkdir -p "$CH/sessions" "$CH/projects/p" "$CH/conv/conversations" "$CH/other folder" "$CH/plain"
   for c in claude agy codex opencode; do
     cat > "$FK/$c" <<FAKE
@@ -1843,7 +1843,7 @@ case "\$1" in --resume|resume|--conversation) [ "\$2" = --last ] || FAKE_ID=\$2 
 case "\$*" in *--remote-control*) FAKE_REMOTE=1 ;; esac
 [ ! -e "\$(pwd)/.ask" ] || [ $c != claude ] || python3 "$FK/ask.py"
 [ -z "\$FAKE_PID" ] || echo "\$\$" > "\$FAKE_PID"
-[ -z "\$FAKE_CHILD" ] || "$FK/codex" &
+[ -z "\$FAKE_CHILD" ] || FAKE_CHILD= "$FK/codex" &
 if [ -n "\$FAKE_ID" ]; then case $c in
   claude) r=; [ -n "\$FAKE_REMOTE" ] && r=',"bridgeSessionId":"b"'
     [ -n "\$FAKE_BLANK" ] || : > "$CH/projects/p/\$FAKE_ID.jsonl"
@@ -1894,6 +1894,7 @@ ASK
   sleep 1.5
   sess save
   tb=$(printf '\t')
+  t "the stand-ins for the harnesses do not start one another without end" '[ "$("$RPS" -ww -u "$(id -u)" -o args= | grep -F "$FK/" | grep -vc grep)" -lt 40 ]'
   t "ws sessions save records the sessions of every harness, with the conversation each has open" '[ "$(grep "^ws-" "$REC" | sort)" = "$(printf "%s\t%s\t%s\t%s\t%s\n" ws-ses1-antigravity "$S1" antigravity $I2 - ws-ses1-claude "$S1" claude $I1 yes ws-ses1-opencode "$S1" opencode - - ws-ses2-codex "$S2" codex $I3 -)" ]'
   t "also in a folder that is no work, two in one tmux session, and one nothing was said in" 'grep -qxF "mine${tb}$OF${tb}claude${tb}$I4${tb}-" "$REC" && grep -qxF "mine${tb}$PF${tb}claude${tb}new${tb}-" "$REC"'
   t "also outside tmux, under the name it will get there" 'grep -qxF "plain-codex${tb}$PF${tb}codex${tb}$I2${tb}-" "$REC"'
