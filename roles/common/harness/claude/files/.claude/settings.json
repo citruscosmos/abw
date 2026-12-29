@@ -4,7 +4,9 @@
       {
         "matcher": "startup|resume|clear|compact",
         "hooks": [
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.roles/common/harness/claude/hook start" }
+          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.roles/common/harness/claude/hook start 1/3" },
+          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.roles/common/harness/claude/hook start 2/3" },
+          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.roles/common/harness/claude/hook start 3/3" }
         ]
       }
     ],

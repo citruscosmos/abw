@@ -164,7 +164,13 @@ echo '| promo-skill | p | roles/example |' >> "$R/roles/skills-catalog.md"
 t "check passes once cataloged" '"$WS" check >/dev/null 2>&1'
 
 echo "== nothing of the work folder is run by the scripts"
-t "every python3 of the scripts is started with -I" '! grep -rnE "python3 +(-[^I]|-$|[^- ])" "$SRC/scripts" "$SRC/roles" | grep -vE "command -v python3|:[0-9]+: *#|#!|（|jq か python3"'
+# (what abw ships and runs: not an environment's own roles, nor text and lists of what is allowed)
+loose_python() { find "$@" -type f ! -name "*.md" ! -name "*.allow" -exec grep -nE "python3 +(-[^I]|-$|[^- ])" /dev/null {} + | grep -vE "command -v python3|:[0-9]+: *#|#!|（|jq か python3"; }
+t "every python3 of the scripts is started with -I" '[ -z "$(loose_python "$SRC/scripts" "$SRC/roles/common")" ]'
+mkdir -p "$TMP/loose"; echo "python3 で動かす" > "$TMP/loose/instructions.md"; echo "run python3 -E *" > "$TMP/loose/unattended.allow"
+t "text and lists of what is allowed are not taken for a start of python3" '[ -z "$(loose_python "$TMP/loose")" ]'
+echo "python3 -c 1" > "$TMP/loose/tool"
+t "a script that starts it without -I is found" 'loose_python "$TMP/loose" | grep -q "/tool:1:"'
 printf 'open("%s", "a").write("ran\n")\nraise SystemExit\n' "$TMP/planted" > "$P/json.py"; cp "$P/json.py" "$P/os.py"; cp "$P/json.py" "$P/sys.py"
 o=$(cd "$P" && for ev in start guard stop; do printf '{"tool_name":"Write","tool_input":{"file_path":"%s"},"cwd":"%s","session_id":"x"}' "$P/.knowledge/x.md" "$P" | CLAUDE_PROJECT_DIR=$P .roles/common/harness/claude/hook $ev; done)
 t "a json.py in the work is not run by the hooks, and the guard still denies" '[ ! -e "$TMP/planted" ] && echo "$o" | grep -q "\"deny\""'
@@ -1357,7 +1363,30 @@ rm "$Z/CLAUDE.md"; echo '{"hooks":{}}' > "$Z/.claude/settings.json"
 o=$("$WS" link 2026-01-15_hz 2>&1)
 t "ws link puts back a harness file that is missing and says so" '[ "$(cat "$Z/CLAUDE.md")" = "@AGENTS.md" ] && echo "$o" | grep -q "作成: 2026-01-15_hz/CLAUDE.md"'
 t "ws link leaves a harness file the work changed" '[ "$(cat "$Z/.claude/settings.json")" = "{\"hooks\":{}}" ]'
+# a work that registers the start hook once, as before the instructions were passed in parts
 git -C "$Z" checkout -q -- .claude/settings.json
+python3 -I - "$Z/.claude/settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); g = d["hooks"]["SessionStart"][0]
+g["hooks"] = [dict(g["hooks"][0], command=g["hooks"][0]["command"].replace(" 1/3", "")), {"type": "command", "command": "mine"}]
+d["model"] = "m"; json.dump(d, open(sys.argv[1], "w"))
+PY
+o=$("$WS" link 2026-01-15_hz 2>&1)
+starts() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("model"), *[h["command"].split("hook ")[-1] for g in d["hooks"]["SessionStart"] for h in g["hooks"]], sep=",")' "$Z/.claude/settings.json"; }
+t "ws link registers the start hook for each part, keeps the rest and says so" '[ "$(starts)" = "m,start 1/3,start 2/3,start 3/3,mine" ] && echo "$o" | grep -q "分けて渡すように"'
+o=$("$WS" link 2026-01-15_hz 2>&1)
+t "and does so once" '[ "$(starts)" = "m,start 1/3,start 2/3,start 3/3,mine" ] && ! echo "$o" | grep -q "分けて渡すように"'
+git -C "$Z" checkout -q -- .claude/settings.json
+# instructions longer than one text of a hook
+cp "$R/roles/example/instructions.md" "$TMP/ex.keep"; python3 -I -c 'print("い" * 5000 + "終端")' >> "$R/roles/example/instructions.md"
+part() { printf '{"session_id":"s1","transcript_path":"/x/t.jsonl","cwd":"%s"}' "$Z" | CLAUDE_PROJECT_DIR=$Z "$Z/.roles/common/harness/claude/hook" start "$@" | python3 -I -c 'import json,sys; s=sys.stdin.read(); print(json.loads(s)["hookSpecificOutput"]["additionalContext"] if s else "", end="")'; }
+o=$(part 1/3); o2=$(part 2/3)
+t "instructions that do not fit in the first text are passed in the next, whole" 'echo "$o" | grep -q "^# 共通ルール$" && ! echo "$o" | grep -q "終端" && echo "$o2" | grep -q "^===== .roles/example/instructions.md =====$" && echo "$o2" | grep -q "終端$" && ! echo "$o2" | grep -q "^# 共通ルール$"'
+t "the first says which come separately" 'echo "$o" | head -4 | grep -q "続き」で渡しています。.*: .roles/example/instructions.md$" && ! echo "$o" | grep -q "長いためここに入っていません。最初に"'
+t "a part with nothing left says nothing" '[ -z "$(part 3/3)" ]'
+t "each text stays under what a hook may pass" '[ "$(part 1/3 | python3 -I -c "import sys; print(len(sys.stdin.read()) < 9500)")" = True ] && [ "$(part 2/3 | python3 -I -c "import sys; print(len(sys.stdin.read()) < 9500)")" = True ]'
+t "with the hook registered once, the agent is told to read them" 'part | head -4 | grep -q "最初に読んでください: .roles/example/instructions.md$"'
+cp "$TMP/ex.keep" "$R/roles/example/instructions.md"
 # a harness is a folder: what it declares is linked, placed, kept and checked
 mkdir -p "$HD/zz/files/.zz"
 printf 'title=Zz\ncommand=zz-not-installed\nskills=.zzs/skills\nlink=.zz/plugin.txt ../.roles/common/harness/zz/plugin.txt\nkept=.zz\nunattended=no\n' > "$HD/zz/harness.conf"
@@ -1804,7 +1833,7 @@ if command -v tmux >/dev/null 2>&1; then
   REC=$(git -C "$R" rev-parse --absolute-git-dir 2>/dev/null || echo "$R/.git")/ws-sessions.tsv
   # Harnesses that say how they were started, keep what the real ones keep while they run (with
   # FAKE_ID, or an id they are told to go on with), and stay. FAKE_REMOTE: reachable from other
-  # devices. FAKE_CHILD: starts another harness itself.
+  # devices. FAKE_CHILD: starts another harness itself (one: the child is not told to do so too).
   FK=$TMP/fakeh; mkdir -p "$FK"; CH=$TMP/chome; mkdir -p "$CH/sessions" "$CH/projects/p" "$CH/conv/conversations" "$CH/other folder" "$CH/plain"
   for c in claude agy codex opencode; do
     cat > "$FK/$c" <<FAKE
@@ -1814,7 +1843,7 @@ case "\$1" in --resume|resume|--conversation) [ "\$2" = --last ] || FAKE_ID=\$2 
 case "\$*" in *--remote-control*) FAKE_REMOTE=1 ;; esac
 [ ! -e "\$(pwd)/.ask" ] || [ $c != claude ] || python3 "$FK/ask.py"
 [ -z "\$FAKE_PID" ] || echo "\$\$" > "\$FAKE_PID"
-[ -z "\$FAKE_CHILD" ] || "$FK/codex" &
+[ -z "\$FAKE_CHILD" ] || FAKE_CHILD= "$FK/codex" &
 if [ -n "\$FAKE_ID" ]; then case $c in
   claude) r=; [ -n "\$FAKE_REMOTE" ] && r=',"bridgeSessionId":"b"'
     [ -n "\$FAKE_BLANK" ] || : > "$CH/projects/p/\$FAKE_ID.jsonl"
@@ -1865,6 +1894,7 @@ ASK
   sleep 1.5
   sess save
   tb=$(printf '\t')
+  t "the stand-ins for the harnesses do not start one another without end" '[ "$("$RPS" -ww -u "$(id -u)" -o args= | grep -F "$FK/" | grep -vc grep)" -lt 40 ]'
   t "ws sessions save records the sessions of every harness, with the conversation each has open" '[ "$(grep "^ws-" "$REC" | sort)" = "$(printf "%s\t%s\t%s\t%s\t%s\n" ws-ses1-antigravity "$S1" antigravity $I2 - ws-ses1-claude "$S1" claude $I1 yes ws-ses1-opencode "$S1" opencode - - ws-ses2-codex "$S2" codex $I3 -)" ]'
   t "also in a folder that is no work, two in one tmux session, and one nothing was said in" 'grep -qxF "mine${tb}$OF${tb}claude${tb}$I4${tb}-" "$REC" && grep -qxF "mine${tb}$PF${tb}claude${tb}new${tb}-" "$REC"'
   t "also outside tmux, under the name it will get there" 'grep -qxF "plain-codex${tb}$PF${tb}codex${tb}$I2${tb}-" "$REC"'
@@ -1932,17 +1962,20 @@ ASK
   printf '#!/bin/sh\nif [ "$1" = -l ]; then cat "%s/crontab" 2>/dev/null || exit 1; else cat "$1" > "%s/crontab"; fi\n' "$TMP" "$TMP" > "$SY/crontab"
   cp "$FK/ps" "$SY/ps"; chmod +x "$SY"/*
   XD=$TMP/xdg
-  o=$(PATH="$SY:$PATH" XDG_CONFIG_HOME=$XD WS_AUTOSTART=systemd "$WS" sessions autostart on 2>&1)
+  SP="$SY:/x/.claude/rm-guard/0123:/keep/one:$SY:/keep/two:/keep/one:$PATH"   # (a folder of one session, and repeated ones)
+  o=$(PATH="$SP" XDG_CONFIG_HOME=$XD WS_AUTOSTART=systemd "$WS" sessions autostart on 2>&1)
   u=$(ls "$XD/systemd/user" 2>/dev/null | grep -v -- -save | grep "\.service$" | head -1)
   t "autostart on places user units: restore at startup, save every 5 minutes" '[ -n "$u" ] && grep -q "^ExecStart=\"$R/scripts/ws\" sessions restore$" "$XD/systemd/user/$u" && grep -q "^OnBootSec=1min$" "$XD/systemd/user/${u%.service}.timer" && grep -q "^OnUnitActiveSec=5min$" "$XD/systemd/user/${u%.service}-save.timer" && grep -q "^ExecStart=\"$R/scripts/ws\" sessions save$" "$XD/systemd/user/${u%.service}-save.service"'
+  t "the PATH they get is without the folder of one session, each folder once, in order" '[ "$(grep -h "^Environment=" "$XD/systemd/user/"*.service | grep -c "\"PATH=$SY:/keep/one:/keep/two:")" = 2 ] && ! grep -rq rm-guard "$XD/systemd/user" && [ -z "$(sed -n "s/^Environment=\"PATH=\(.*\)\"/\1/p" "$XD/systemd/user/$u" | tr : "\n" | sort | uniq -d)" ]'
   t "the tmux server outlives the unit, and the PATH of now is passed" 'grep -q "^KillMode=process$" "$XD/systemd/user/$u" && grep -q "^OOMPolicy=continue$" "$XD/systemd/user/$u" && grep -q "^Environment=\"PATH=.*$SY" "$XD/systemd/user/$u"'
   t "they are enabled, and a PC that starts nothing before login is told the user's own command" 'grep -q "^--user enable ${u%.service}.timer ${u%.service}-save.timer$" "$TMP/systemctl.log" && echo "$o" | grep -q "sudo loginctl enable-linger"'
   t "ws sessions says it is set" 'PATH="$SY:$PATH" XDG_CONFIG_HOME=$XD WS_AUTOSTART=systemd "$WS" sessions | grep -q "起動時に開き直す: 設定済み"'
   PATH="$SY:$PATH" XDG_CONFIG_HOME=$XD WS_AUTOSTART=systemd "$WS" sessions autostart off >/dev/null 2>&1
   t "autostart off removes them" '[ -z "$(ls "$XD/systemd/user" 2>/dev/null)" ] && grep -q "^--user disable --now ${u%.service}-save.timer$" "$TMP/systemctl.log"'
   echo "0 3 * * * mine" > "$TMP/crontab"
-  PATH="$SY:$PATH" WS_AUTOSTART=cron "$WS" sessions autostart on >/dev/null 2>&1; PATH="$SY:$PATH" WS_AUTOSTART=cron "$WS" sessions autostart on >/dev/null 2>&1
+  PATH="$SP" WS_AUTOSTART=cron "$WS" sessions autostart on >/dev/null 2>&1; PATH="$SP" WS_AUTOSTART=cron "$WS" sessions autostart on >/dev/null 2>&1
   t "with cron: a line at reboot and one every 5 minutes, once, beside the user's own" '[ "$(grep -c "# abw-sessions $R$" "$TMP/crontab")" -eq 2 ] && grep -q "^@reboot sleep 60; PATH=.* $R/scripts/ws sessions restore " "$TMP/crontab" && grep -q "^\*/5 \* \* \* \* PATH=.* $R/scripts/ws sessions save " "$TMP/crontab" && grep -q "^0 3 \* \* \* mine$" "$TMP/crontab"'
+  t "nor does the crontab get the folder of one session" '! grep -q rm-guard "$TMP/crontab" && [ "$(grep -c "/keep/one:/keep/two" "$TMP/crontab")" = 2 ]'
   PATH="$SY:$PATH" WS_AUTOSTART=cron "$WS" sessions autostart off >/dev/null 2>&1
   t "and off takes only those out" '[ "$(cat "$TMP/crontab")" = "0 3 * * * mine" ]'
 else
@@ -2002,7 +2035,9 @@ t "ws check says that a role's new skill has not reached a work" 'echo "$o" | gr
 t "ws link --all brings it to every open work" '[ $rc = 0 ] && [ -f "$O/.claude/skills/shared-one/SKILL.md" ] && [ -f "$O/.agents/skills/shared-one/SKILL.md" ] && ! echo "$o" | grep -q "届いていません"'
 t "ws check says nothing about instructions that fit" '! echo "$o" | grep -q "ロールの指示が長く"'
 cp "$R/roles/example/instructions.md" "$TMP/ex.keep"; python3 -I -c 'print("あ" * 5000)' >> "$R/roles/example/instructions.md"
-t "and names those too long to be told at the start of a session, once" '[ "$("$WS" check 2>&1 | grep -c "ロールの指示が長く.*\.roles/example/instructions.md")" = 1 ]'
+t "nor about those that fit in a further text" '! "$WS" check 2>&1 | grep -q "ロールの指示が長く"'
+python3 -I -c 'print("あ" * 5000)' >> "$R/roles/example/instructions.md"
+t "and names those too long to be told at the start of a session, once" '[ "$("$WS" check 2>&1 | grep -c "ロールの指示が長く.*\.roles/example/instructions.md（1[0-9]* 字）.*8,800 字")" = 1 ]'
 cp "$TMP/ex.keep" "$R/roles/example/instructions.md"
 rm -rf "$R/roles/example/skills/shared-one"; sed -i.bak '/^| shared-one /d' "$R/roles/skills-catalog.md"; rm -f "$R/roles/skills-catalog.md.bak"; "$WS" link --all >/dev/null 2>&1
 sed -i.bak 's/^- 作業の種類:.*ws:kinds.*$/- 作業の種類：知識 <!-- ws:kinds -->/' "$O/AGENTS.md"; rm -f "$O/AGENTS.md.bak"
@@ -2010,8 +2045,8 @@ t "a kind after a full-width colon is read, whatever the locale" '(unset LANG LC
 printf '[init]\n\tdefaultBranch = main\n[user]\n\tuseConfigOnly = true\n' > "$TMP/noname"
 o=$(unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL; GIT_CONFIG_GLOBAL=$TMP/noname "$WS" new noname example 2>&1); rc=$?
 t "without a name for git, ws new says so and leaves nothing behind" '[ $rc -ne 0 ] && echo "$o" | grep -q "user.name" && [ ! -e "$R/workspaces/2026-01-15_noname" ]'
-t "no variable stands right before a letter that is not ASCII (the bash of macOS takes it into the name)" 'python3 -I -c "import re,sys; sys.exit(any(re.search(r\"[\$][A-Za-z_][A-Za-z0-9_]*[^\\x00-\\x7f]\", open(f, encoding=\"utf-8\").read()) for f in sys.argv[1:]))" "$SRC/scripts/ws" "$SRC/roles/common/harness/hooklib.sh" $(find "$SRC/roles" -type f -perm -u+x)'
-t "no sed takes \\t in a bracket for a tab (on macOS it is a backslash and a t)" '! grep -nE "sed[^|]*\[[^]]*\\\\t" "$SRC/scripts/ws" $(find "$SRC/roles" -type f -perm -u+x)'
+t "no variable stands right before a letter that is not ASCII (the bash of macOS takes it into the name)" 'python3 -I -c "import re,sys; sys.exit(any(re.search(r\"[\$][A-Za-z_][A-Za-z0-9_]*[^\\x00-\\x7f]\", open(f, encoding=\"utf-8\").read()) for f in sys.argv[1:]))" "$SRC/scripts/ws" "$SRC/roles/common/harness/hooklib.sh" $(find "$SRC/roles/common" -type f -perm -u+x)'
+t "no sed takes \\t in a bracket for a tab (on macOS it is a backslash and a t)" '! grep -nE "sed[^|]*\[[^]]*\\\\t" "$SRC/scripts/ws" $(find "$SRC/roles/common" -type f -perm -u+x)'
 ( cd "$TMP" && rm -rf mg && git init -q mg && cd mg && mkdir roles && cp "$SRC/.gitattributes" . && printf 'a\n' > roles/skills-catalog.md && git add -A && git commit -qm base && git checkout -q -b env && printf 'env\n' >> roles/skills-catalog.md && git commit -qam env && git checkout -q main && printf 'up\n' >> roles/skills-catalog.md && git commit -qam up && git checkout -q env && git merge -q main -m m ) >/dev/null 2>&1
 t "taking in abw's updates keeps the lines of both in the catalog" '[ "$(sort "$TMP/mg/roles/skills-catalog.md" | tr "\n" " ")" = "a env up " ]'
 
