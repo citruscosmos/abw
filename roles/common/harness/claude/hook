@@ -2,7 +2,10 @@
 # Claude Code's side of the hooks of a work. It reads what Claude Code sends on stdin, asks the
 # common scripts (roles/common/plugins/), and answers in the form Claude Code wants. What is
 # checked and said is the same for every harness; only this translation is Claude Code's.
-#   hook start   SessionStart: the state of the work and the instructions, as additionalContext
+#   hook start [<n>/<of>]
+#                SessionStart: the state of the work and the instructions, as additionalContext.
+#                Claude Code takes 10,000 characters from each hook (seen with 2.1.358), so a work
+#                registers it more than once, and each passes its part of the instructions
 #   hook guard   PreToolUse (Edit|Write|MultiEdit|NotebookEdit): deny a path that may not be written
 #   hook stop    Stop: what is left undone, as additionalContext; and, when the conversation was
 #                last saved more than WS_SAVE_INTERVAL seconds ago (default 1800, 0 = never), a
@@ -23,7 +26,8 @@ export WS_PROJECT_DIR=$proj
 
 case $ev in
   start)
-    "$plug/hooks/save-transcript.sh" --note "$(jget session_id)" "$(jget transcript_path)"
+    export WS_CONTEXT_PART=${2:-1/1}
+    case $WS_CONTEXT_PART in 1/*) "$plug/hooks/save-transcript.sh" --note "$(jget session_id)" "$(jget transcript_path)" ;; esac
     msg=$(WS_SESSION_ID=$(jget session_id) WS_TRANSCRIPT=$(jget transcript_path) "$plug/session-context" "$proj")
     [ -n "$msg" ] && emit SessionStart additionalContext "$msg" ;;
   guard)

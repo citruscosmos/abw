@@ -6,6 +6,8 @@
 # the environment's own sessions change them, so this is not in the user's settings). Written to
 # the work's .claude/settings.local.json (git-ignored: the paths are this PC's); other entries
 # there are kept, and entries for an environment that moved are replaced.
+# And a work that registers the start hook once (made before it passed the instructions in parts)
+# gets it for each part, in its .claude/settings.json; nothing else there changes.
 #   link <work> [<instruction file>...]
 #   link --check <dir>    nothing to check in the environment's folder
 [ "${1:-}" = --check ] && exit 0
@@ -14,6 +16,29 @@ roles=$(cd -P "$work/.roles/common/.." 2>/dev/null && pwd -P) || exit 0
 know=$(cd -P "$work/.knowledge" 2>/dev/null && pwd -P) || know=""
 command -v python3 >/dev/null 2>&1 || { echo "警告: python3 がないため、$work/.claude/settings.local.json に roles/ と knowledge/ を足していません" >&2; exit 0; }
 mkdir -p "$work/.claude"
+python3 -I - "$work/.claude/settings.json" <<'PY'
+import json, sys
+path, end = sys.argv[1], "/.roles/common/harness/claude/hook start"
+try:
+    text = open(path, encoding="utf-8").read()
+    data = json.loads(text)
+    groups = data["hooks"]["SessionStart"]
+    found = False
+    for g in groups:
+        out = []
+        for h in g["hooks"]:
+            if h.get("command", "").endswith(end):
+                found = True
+                out += [dict(h, command=h["command"] + " %d/3" % n) for n in (1, 2, 3)]
+            else:
+                out.append(h)
+        g["hooks"] = out
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(0)  # no such file, or not of the form abw writes: the work's own
+if found:
+    open(path, "w", encoding="utf-8").write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    print("ロールの指示を分けて渡すように、開始時のフックを書き換えました（作業でコミットしてください）: " + path)
+PY
 python3 -I - "$work/.claude/settings.local.json" "$roles" "$know" <<'PY'
 import json, os, sys
 path, roles, know = sys.argv[1:4]

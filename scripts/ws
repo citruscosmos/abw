@@ -890,6 +890,29 @@ unit_name() { echo "abw-sessions-$(basename "$ROOT" | tr -c 'A-Za-z0-9_-' '-' | 
 unit_dir() { echo "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; }
 cron_mark() { echo "# abw-sessions $ROOT"; }
 
+# The PATH to write down for later: without the folders a harness puts in it for one session
+# (session_path in harness.conf), empty entries and repeated ones.
+lasting_path() {
+  local d g out="" skip pats
+  pats=$(harness_all session_path)
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    case ":$out:" in *":$d:"*) continue ;; esac
+    skip=""
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      # shellcheck disable=SC2254
+      case $d in $g) skip=1 ;; esac
+    done <<EOF
+$pats
+EOF
+    [ -n "$skip" ] || out=${out:+$out:}$d
+  done <<EOF
+$(printf '%s\n' "$PATH" | tr ':' '\n')
+EOF
+  printf '%s' "$out"
+}
+
 autostart_on() {
   local k u d
   k=$(autostart_kind); u=$(unit_name)
@@ -898,7 +921,7 @@ autostart_on() {
       d=$(unit_dir); mkdir -p "$d"
       # in a unit a % is written twice, and a path with a space stands in quotes
       local path ws
-      path=$(printf '%s' "$PATH" | sed 's/%/%%/g'); ws=$(printf '%s' "$ROOT/scripts/ws" | sed 's/%/%%/g')
+      path=$(lasting_path | sed 's/%/%%/g'); ws=$(printf '%s' "$ROOT/scripts/ws" | sed 's/%/%%/g')
       local at=${ws%/scripts/ws}
       # The PATH of now: what starts at boot has only the system's, without the harnesses.
       # The tmux server it starts belongs to the unit and outlives it (KillMode=process). When the
@@ -958,7 +981,7 @@ UNIT
       # into a file first: crontab - would start writing while the old table is still being read
       # (cron takes a % for the end of the line unless it is written \%)
       local run
-      run=$(printf 'PATH=%s %s' "$(shell_word "$PATH")" "$(shell_word "$ROOT/scripts/ws")" | sed 's/%/\\%/g')
+      run=$(printf 'PATH=%s %s' "$(shell_word "$(lasting_path)")" "$(shell_word "$ROOT/scripts/ws")" | sed 's/%/\\%/g')
       { crontab -l 2>/dev/null | grep -vF "$(cron_mark)"
         echo "@reboot sleep 60; $run sessions restore >/dev/null 2>&1 $(cron_mark)"
         echo "*/5 * * * * $run sessions save >/dev/null 2>&1 $(cron_mark)"
@@ -2291,7 +2314,7 @@ cmd_check() {
     grep -Fxq -- "$roles" "$T/rolesets" && continue
     printf '%s\n' "$roles" >> "$T/rolesets"
     n=$(WS_CONTEXT_UNREAD=1 "$ROLES_DIR/common/plugins/session-context" "$p")
-    [ -z "$n" ] || warn "ロールの指示が長く、セッションの始めに本文が渡りません（ファイル名だけになる）: ${n}（ロール $roles の作業）。関係するときだけ要る事実は knowledge/ へ、手順はスキルへ移すと収まります"
+    [ -z "$n" ] || warn "ロールの指示が長く、どのハーネスでもセッションの始めに本文が渡りません（エージェントが最初に自分で読む）: $(printf '%s' "$n" | tr '\n' ' ')（ロール $roles の作業）。1 つの指示は 8,800 字までなら渡せます。関係するときだけ要る事実は knowledge/ へ、手順はスキルへ移せます。ルールだけが残っているなら、このままで構いません"
   done <<EOF
 $(open_works)
 EOF

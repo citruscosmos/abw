@@ -26,7 +26,7 @@ roles/common/harness/
 
 | 共通のスクリプト | すること |
 | --- | --- |
-| `plugins/session-context [<作業>]` | セッションの開始時に伝える文章（作業の状態、ロールの指示、環境の知識の一覧）を出す |
+| `plugins/session-context [<作業>]` | セッションの開始時に伝える文章（作業の状態、ロールの指示、環境の知識の一覧）を出す。1 回に渡せる長さに上限があり、何回か渡せるハーネスでは、`WS_CONTEXT_PART=<何番目>/<全部で>` で分けて出せる |
 | `plugins/hooks/guard-paths.sh --check <パス>` | そのパスに書いてよいかを答える（だめなら理由を stderr に出して終了コード 1） |
 | `plugins/work-state stop [<作業>]` | やり残しを出す（なければ何も出さない） |
 | `plugins/hooks/save-transcript.sh <会話の id> <会話記録のパス>` | 会話記録を、添付を除き秘密情報を伏せて `.ai/sessions/` に保存する |
@@ -48,6 +48,7 @@ roles/common/harness/
 | `resume` | （任意）そのフォルダの前回の会話の続きで起動するコマンド。`{folder}` はフォルダ名、`{id}` は前回の会話の id（フォルダで会話を選べないハーネスは、フックが作業の git の場所に `ws-conversation.<名前>` として残す）。`scripts/ws sessions restore` が、どの会話を開いていたか分からないときに使う |
 | `resume_id` | （任意）決まった会話（`{id}`）の続きで起動するコマンド |
 | `remote` | （任意）ほかの端末から続けられる状態だったセッションを起動し直すときに、足す引数 |
+| `session_path`（何行でも） | （任意）そのハーネスが、1 つのセッションの間だけ `PATH` に足すフォルダの形（`case` のパターン）。起動時の設定には書き込まない |
 | `unattended` | `yes` なら無人実行（`scripts/ws run --harness <名前>`）に使える |
 | `transcript` | 保存した会話記録の拡張子（`jsonl`、`json`） |
 

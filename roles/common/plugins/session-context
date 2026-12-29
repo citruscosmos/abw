@@ -11,7 +11,11 @@
 #   WS_CONTEXT_INLINE=all          also pass the text of the files AGENTS.md names with @ that
 #                                  are inside the work folder (for a harness that does not
 #                                  follow @ at all)
-#   WS_CONTEXT_UNREAD=1            print only the instructions that do not fit (scripts/ws check)
+#   WS_CONTEXT_PART=<n>/<of>       the harness takes <of> texts of that length (default 1/1), and
+#                                  this is the <n>th: from the second on, the instructions that
+#                                  did not fit in those before (nothing when all did)
+#   WS_CONTEXT_UNREAD=1            print only the instructions that fit in none of three parts,
+#                                  with their length (scripts/ws check)
 #
 # The instructions behind the .roles links are outside the work folder, and a harness does not
 # always load them by itself (Claude Code wants an approval for an @import whose real path is
@@ -55,6 +59,10 @@ outside() {
   done
 }
 limit=${WS_CONTEXT_CHARS:-9000}
+part=${WS_CONTEXT_PART:-1/1}
+[ "${WS_CONTEXT_UNREAD:-}" = 1 ] && part=1/3
+parts=${part#*/}; part=${part%%/*}
+case $part$parts in *[!0-9]*|'') part=1; parts=1 ;; esac
 # The instructions come first; the state of the work is told in what is left (of status.md, the
 # lines from the top that fit: the agent can read the file itself), and needs at least this much.
 state_min=1500
@@ -75,7 +83,40 @@ $body"
     unread="$unread $f"
   fi
 done < <(outside)
-[ "${WS_CONTEXT_UNREAD:-}" = 1 ] && { echo ${unread:-}; exit 0; }
+# the parts after the first: what is left, in the order it is written, as much as fits in each
+later="" k=2
+while [ "$k" -le "$parts" ] && [ -n "$unread" ]; do
+  size=0 text="" left=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    body=$(cat "$f" 2>/dev/null)
+    n=$(len "$body")
+    case $n in ''|*[!0-9]*) n=$limit ;; esac
+    if [ $((size + n + 200)) -le "$limit" ]; then
+      size=$((size + n + 200)); later="$later $f"
+      text="$text
+
+===== $f =====
+$body"
+    else
+      left="$left $f"
+    fi
+  done <<EOF
+$(printf '%s\n' $unread)
+EOF
+  if [ "$k" = "$part" ]; then
+    [ -n "$text" ] && printf '%s\n' "ロールの指示の続き（AGENTS.md が @ で指しているファイルの本文。ここにあるものは、開き直さなくてよい）:$text"
+    exit 0
+  fi
+  unread=$left; k=$((k + 1))
+done
+[ "$part" -gt 1 ] && exit 0
+if [ "${WS_CONTEXT_UNREAD:-}" = 1 ]; then
+  for f in $unread; do printf '%s（%s 字）\n' "$f" "$(len "$(cat "$f")")"; done
+  exit 0
+fi
+[ -n "$later" ] && msg="$msg
+次の指示の本文は、別の「ロールの指示の続き」で渡しています。見当たらなければ、最初に読んでください:$later"
 [ -n "$unread" ] && msg="$msg
 次の指示は、長いためここに入っていません。最初に読んでください:$unread"
 state=$(WS_KNOWLEDGE_BYTES=0 WS_START_CHARS=$((limit - ${used:-0} - 100)) "$here/work-state" start "$proj" 2>/dev/null)
