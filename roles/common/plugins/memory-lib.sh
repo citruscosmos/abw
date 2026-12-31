@@ -25,7 +25,8 @@ mem_dir() {
   if [ -d "$d" ]; then (cd -P "$d" && pwd -P); else printf '%s\n' "$d"; fi
 }
 
-mem_there() { [ -d "$1/records" ] && [ -d "$1/entities" ]; } # dir
+# A memory: by the file every one has. (Its folders may be missing in a clone, git keeps no empty ones.)
+mem_there() { [ -f "$1/sources.toml" ]; } # dir
 
 mem_uv() { # the uv command; a hook or a cron job may not have its folder in PATH
   local u
@@ -35,11 +36,13 @@ mem_uv() { # the uv command; a hook or a cron job may not have its folder in PAT
   return 1
 }
 
-# Runs the tool on a memory. The settings a user may have for another memory do not reach it.
-mem_tool() { # amem|amem-mcp dir argument...
-  local cmd=$1 dir=$2 uv
+# Runs the tool on a memory. The settings a user may have for another memory (AMEM_*) do not reach it.
+mem_tool() ( # amem|amem-mcp dir argument...
+  cmd=$1 dir=$2
   shift 2
-  uv=$(mem_uv) || { echo "エラー: メモリの道具を動かす uv がありません（https://docs.astral.sh/uv/ の手順で入れる）" >&2; return 127; }
-  env -u AMEM_NAMESPACE -u AMEM_MCP_WRITE AMEM_ROOT="$dir" "$uv" tool run -q --python '>=3.12' --exclude-newer "$MEM_TOOL_DATE" \
+  uv=$(mem_uv) || { echo "エラー: メモリの道具を動かす uv がありません（https://docs.astral.sh/uv/ の手順で入れる）" >&2; exit 127; }
+  for v in ${!AMEM_@}; do unset "$v"; done
+  mkdir -p "$dir/records" "$dir/entities" "$dir/journal" || exit 1
+  AMEM_ROOT=$dir exec "$uv" tool run -q --python '>=3.12' --exclude-newer "$MEM_TOOL_DATE" \
     --from "abw-memory[mcp,vector] @ $MEM_TOOL" "$cmd" "$@"
-}
+)

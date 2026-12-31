@@ -367,7 +367,8 @@ install_hook() { # project-dir
 MEM_ROOT=$ROOT
 . "$ROLES_DIR/common/plugins/memory-lib.sh"
 
-conf_set() { # key value
+conf_set() { # key value (a line of its own, also after a last line without an end)
+  [ ! -s "$CONF" ] || [ -z "$(tail -c 1 "$CONF")" ] || echo >> "$CONF"
   if [ -f "$CONF" ] && grep -q "^$1=" "$CONF"; then
     K=$1 V=$2 awk 'index($0, ENVIRON["K"] "=") == 1 { print ENVIRON["K"] "=" ENVIRON["V"]; next } { print }' "$CONF" > "$T/conf" && cat "$T/conf" > "$CONF"
   else
@@ -388,31 +389,98 @@ mem_git() { # dir argument...
   GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=5}" git -C "$dir" "$@"
 }
 
-# Commits what an import added, after the check for secrets, and pushes it.
+# Can anyone read this remote? Asked the way a stranger would, without this user's settings.
+mem_public() { # dir remote
+  local u
+  u=$(git -C "$1" config --get "remote.$2.url") || return 1
+  case $u in
+    https://*) u=https://${u#https://}; u=$(printf '%s\n' "$u" | sed 's|^https://[^/@]*@|https://|') ;;
+    ssh://*) u=$(printf '%s\n' "$u" | sed 's|^ssh://\([^/@]*@\)\{0,1\}\([^/:]*\)\(:[0-9]*\)\{0,1\}/|https://\2/|') ;;
+    /*|.*|file:*) return 1 ;;
+    *:*) u=$(printf '%s\n' "$u" | sed 's|^\([^/@]*@\)\{0,1\}\([^/:]*\):/*|https://\2/|') ;;
+    *) return 1 ;;
+  esac
+  (cd / && HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true \
+    git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=5 ls-remote "$u" HEAD) >/dev/null 2>&1 </dev/null
+}
+
+# Takes in what other PCs pushed. A record both sides brought in has the same name and text and
+# another time of writing: the one that was pushed stays. Both sides' lines of a journal stay.
+# Any other conflict is a person's.
+mem_pull() { # dir
+  local dir=$1 g c left
+  g=$(git -C "$dir" rev-parse --absolute-git-dir) || return 1
+  grep -qs '^journal/' "$g/info/attributes" || { mkdir -p "$g/info" && echo 'journal/*.jsonl merge=union' >> "$g/info/attributes"; }
+  mem_git "$dir" fetch -q >/dev/null 2>&1 || return 1
+  git -C "$dir" rebase -q '@{upstream}' >/dev/null 2>&1 && return 0
+  while [ -d "$g/rebase-merge" ] || [ -d "$g/rebase-apply" ]; do
+    left=$(git -C "$dir" diff --name-only --diff-filter=U)
+    if [ -z "$left" ] || printf '%s\n' "$left" | grep -qv '^records/'; then
+      git -C "$dir" rebase --abort >/dev/null 2>&1
+      return 1
+    fi
+    while IFS= read -r c; do
+      git -C "$dir" checkout -q --ours -- "$c" && git -C "$dir" add -- "$c" || { git -C "$dir" rebase --abort >/dev/null 2>&1; return 1; }
+    done <<EOF
+$left
+EOF
+    if git -C "$dir" diff --cached --quiet; then git -C "$dir" rebase --skip; else GIT_EDITOR=true git -C "$dir" rebase --continue; fi >/dev/null 2>&1
+  done
+  git -C "$dir" merge-base --is-ancestor '@{upstream}' HEAD
+}
+
+# Pushes what is committed. A push that cannot be done is told and tried again at the next import.
+mem_push() { # dir
+  local dir=$1 to
+  to=$(git -C "$dir" remote | head -n 1)
+  [ -n "$to" ] || return 0
+  if git -C "$dir" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1; then
+    [ "$(git -C "$dir" rev-list --count '@{upstream}..HEAD')" != 0 ] || return 0
+    to=$(git -C "$dir" config "branch.$(git -C "$dir" rev-parse --abbrev-ref HEAD).remote")
+  fi
+  if mem_public "$dir" "$to"; then
+    warn "メモリのリモートが、誰でも読める公開のリポジトリです。push していません。非公開に変えてください: $dir"
+    return 1
+  fi
+  mem_git "$dir" push -q -u "$to" HEAD >/dev/null 2>&1 && return 0
+  mem_pull "$dir" && mem_git "$dir" push -q -u "$to" HEAD >/dev/null 2>&1 && return 0
+  warn "メモリを push できませんでした（コミットはしてあり、次に取り込むときにもう一度試します。続くなら $dir で git pull --rebase をして、食い違いを直す）"
+}
+
+# Puts back what an import that was not committed wrote (called only when nothing was uncommitted
+# before it).
+mem_undo() { # dir
+  local d
+  git -C "$1" reset -q
+  for d in records entities journal; do git -C "$1" checkout -q -- "$d" 2>/dev/null; done   # one by one: a folder may hold nothing yet
+  git -C "$1" clean -qfd -- records entities journal
+}
+
+# Commits everything uncommitted, after the check for secrets.
 mem_commit() { # dir message
-  local dir=$1 c=""
-  command -v gitleaks >/dev/null 2>&1 || { warn "gitleaks がないので、メモリの変更をコミットしていません: $dir"; return 1; }
+  local dir=$1 c
+  command -v gitleaks >/dev/null 2>&1 || { warn "gitleaks がないので、メモリの変更をコミットできません"; return 1; }
   for c in "$dir/.gitleaks.toml" "$ROOT/.gitleaks.toml" ""; do [ -f "$c" ] && break; done
   git -C "$dir" add -A || return 1
   if ! (cd "$dir" && gitleaks git --pre-commit --staged --redact --no-banner -v ${c:+--config "$c"}) > "$T/leaks" 2>&1; then
+    # where it came from, for the person who puts it right there; never the value
+    sed -n 's/^File: *//p' "$T/leaks" | sort -u | while IFS= read -r c; do
+      echo "  $c（元: $(git -C "$dir" show ":$c" 2>/dev/null | sed -n 's/^source: *//p' | head -n 1)）" >&2
+    done
     git -C "$dir" reset -q
-    grep -E '^(File|RuleID|Line):' "$T/leaks" >&2
-    warn "秘密情報らしいものがあるので、メモリの変更をコミットしていません: ${dir}（上のファイルを確かめ、元の作業の記録も直す）"
+    warn "秘密情報らしいものがあります（上の場所）"
     return 1
   fi
-  git -C "$dir" commit -q -m "$2" > "$T/commit" 2>&1 || { git -C "$dir" reset -q; cat "$T/commit" >&2; warn "メモリの変更をコミットできませんでした: $dir"; return 1; }
-  [ -n "$(git -C "$dir" remote)" ] || return 0
-  mem_git "$dir" push -q > /dev/null 2>&1 && return 0
-  { mem_git "$dir" pull -q --rebase && mem_git "$dir" push -q; } > /dev/null 2>&1 && return 0
-  git -C "$dir" rebase --abort > /dev/null 2>&1
-  warn "メモリを push できませんでした（コミットはしてあります）: $dir"
+  git -C "$dir" commit -q -m "$2" > "$T/commit" 2>&1 && return 0
+  git -C "$dir" reset -q
+  cat "$T/commit" >&2
   return 1
 }
 
 # Brings what is new in the works into the memory: all the works its sources.toml names, or one
-# (only if it is named there). One at a time on this PC. Fails when something is left to see to.
+# (only if it is named there). One at a time on this PC. Fails when something was not brought in.
 mem_import() { # [folder [--status]]
-  local dir lock n=0 rc dirty=0 added
+  local dir lock n=0 rc clean=0 added
   dir=$(mem_dir)
   mem_there "$dir" || { warn "$(mem_missing "$dir")"; return 1; }
   lock=$dir/.index/ws-import.lock
@@ -425,14 +493,18 @@ mem_import() { # [folder [--status]]
   done
   echo $$ > "$lock/pid"
   if mem_repo "$dir"; then
-    if [ -n "$(git -C "$dir" status --porcelain)" ]; then
-      dirty=1
-    elif git -C "$dir" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1; then
-      mem_git "$dir" pull -q --rebase >/dev/null 2>&1 || { git -C "$dir" rebase --abort >/dev/null 2>&1; warn "メモリの新しい版を取り込めませんでした（手元の版に足します）: $dir"; }
+    # what to bring in is written by hand, just before an import as a rule
+    [ "$(git -C "$dir" status --porcelain | cut -c4-)" != sources.toml ] || mem_commit "$dir" "Change what is brought in"
+    if [ -z "$(git -C "$dir" status --porcelain)" ]; then
+      clean=1
+      ! git -C "$dir" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1 || mem_pull "$dir" ||
+        warn "メモリの新しい版を取り込めませんでした（手元の版に足します）: $dir"
+      # stopped halfway, it leaves nothing behind
+      MEM_UNDO=$dir MEM_LOCK=$lock
+      trap 'mem_undo "$MEM_UNDO"; rm -rf "$MEM_LOCK"; exit 130' INT TERM HUP
     fi
   fi
-  set -- "$dir" ${1:+--folder "$1"} ${2:+"$2"}
-  shift
+  set -- ${1:+--folder "$1"} ${2:+"$2"}
   mem_tool amem "$dir" import abw "$WS_HOME_DIR" "$@" > "$T/import" 2>&1; rc=$?
   added=$(num "$(sed -n 's/.*, added \([0-9][0-9]*\).*/\1/p' "$T/import" | head -n 1)")
   if [ $rc -ne 0 ]; then
@@ -440,31 +512,35 @@ mem_import() { # [folder [--status]]
     warn "メモリに取り込めなかったものがあります"
   elif grep -q "is not among the works" "$T/import"; then
     info "メモリ: $2 は取り込む作業に入っていません（$dir/sources.toml の works）"
-  else
-    info "メモリ: 新しい記録 $added 件"
   fi
-  if ! mem_repo "$dir"; then
-    :   # a folder without a repository of its own: whoever keeps it commits it
-  elif [ $dirty = 1 ]; then
+  if [ $clean = 1 ]; then
+    # an import that brought nothing in leaves only its line in the list of imports: not worth a commit
+    [ "$added" != 0 ] || mem_undo "$dir"
+    if [ -n "$(git -C "$dir" status --porcelain)" ] && ! mem_commit "$dir" "Import ${2:-all works}: $added records"; then
+      mem_undo "$dir"; added=0; rc=1
+      warn "この取り込みは、なかったことにしました。上の理由を（秘密情報なら、元の作業の記録で）直してから、もう一度取り込んでください"
+    fi
+    trap - INT TERM HUP
+    mem_push "$dir" || rc=1
+  elif mem_repo "$dir"; then
     warn "メモリに前からの未コミットの変更があるので、コミットしていません。確かめてコミットしてください: $dir"
     rc=1
-  else
-    # an import that brought nothing in leaves only its line in the list of imports: not worth a commit
-    [ "$(git -C "$dir" status --porcelain)" != " M journal/imports.jsonl" ] || [ "$added" != 0 ] || git -C "$dir" checkout -q -- journal/imports.jsonl
-    [ -z "$(git -C "$dir" status --porcelain)" ] || mem_commit "$dir" "Import ${2:-all works}: $added records" || rc=1
   fi
+  [ $rc -ne 0 ] || grep -q "is not among the works" "$T/import" || info "メモリ: 新しい記録 $added 件"
   rm -rf "$lock"
   return $rc
 }
 
-# For the commands that end a work: when memory is on; a failure there does not stop them.
+# For the commands that end a work: with its state (status.md), when memory is on.
 mem_keep() { # folder
   mem_on || return 0
-  mem_import "$1" --status || warn "この作業はメモリに入りきっていません。上の理由を直してから: scripts/ws memory import $1 --status"
+  mem_import "$1" --status && return 0
+  warn "この作業はメモリに入りきっていません。上の理由を直してから: scripts/ws memory import $1 --status"
+  return 1
 }
 
 mem_on_cmd() { # [folder of the memory]
-  local dir=${1:-} new=0 v
+  local dir=${1:-} new=0 to
   if [ -n "$dir" ]; then
     case $dir in /*) ;; *) dir=$(pwd -P)/$dir ;; esac
     [ ! -d "$dir" ] || dir=$(cd -P "$dir" && pwd -P)
@@ -473,27 +549,24 @@ mem_on_cmd() { # [folder of the memory]
   fi
   [ -d "$(dirname "$dir")" ] || die "置き場がありません: $(dirname "$dir")"
   dir=$(cd -P "$(dirname "$dir")" && pwd -P)/$(basename "$dir")
-  [ "$dir" != "$ROOT" ] || die "環境のフォルダそのものは、メモリにできません: $dir"
   if ! mem_there "$dir"; then
+    case $dir/ in "$ROOT"/*) die "環境のフォルダの中には、メモリを作れません（別のリポジトリにする）: $dir" ;; esac
     [ ! -e "$dir" ] || [ -z "$(ls -A "$dir" 2>/dev/null)" ] || die "メモリではないフォルダです: $dir"
     new=1
-  elif command -v gh >/dev/null 2>&1 && mem_repo "$dir" && [ -n "$(git -C "$dir" remote)" ]; then
-    v=$(cd "$dir" && gh repo view --json visibility -q .visibility 2>/dev/null)
-    [ "$v" != PUBLIC ] || die "公開のリポジトリなので、メモリに使えません: ${dir}（作業の記録が公開される）"
+  elif mem_repo "$dir"; then
+    for to in $(git -C "$dir" remote); do
+      ! mem_public "$dir" "$to" || die "リモートが、誰でも読める公開のリポジトリなので、メモリに使えません: ${dir}（作業の記録が公開される）"
+    done
   fi
   # the first run fetches the tool; nothing is set when it does not work
-  if [ $new = 1 ]; then
-    mem_tool amem "$dir" init >/dev/null || die "メモリを作れませんでした: $dir"
-    printf '%s\n' '# Both sides of a file that is only added to are kept when two PCs wrote to it.' 'journal/*.jsonl merge=union' > "$dir/.gitattributes"
+  if [ $new = 1 ]; then mem_tool amem "$dir" init; else mem_tool amem "$dir" status; fi >/dev/null || die "メモリの道具が動きませんでした: $dir"
+  if [ -z "$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" ]; then
     cp "$HOME_TEMPLATE/.pre-commit-config.yaml" "$dir/.pre-commit-config.yaml"
-    if ! mem_repo "$dir"; then
-      git init -q -b main "$dir" && install_hook "$dir"
-      git -C "$dir" add -A && git -C "$dir" commit -q -m "Start the memory" || warn "最初のコミットができませんでした: $dir"
-    fi
-    info "メモリを作りました: $dir"
-  else
-    mem_tool amem "$dir" recent --limit 1 >/dev/null || die "メモリの道具が動きませんでした"
+    git init -q "$dir" && git -C "$dir" symbolic-ref HEAD refs/heads/main || die "git リポジトリにできませんでした: $dir"
+    install_hook "$dir"
+    mem_commit "$dir" "Start the memory" || warn "最初のコミットができませんでした: $dir"
   fi
+  [ $new = 0 ] || info "メモリを作りました: $dir"
   conf_set memory on
   conf_set memory.dir "$(rel_path "$ROOT" "$dir")"
   info "この環境でメモリを使います（ws.conf の memory=on、memory.dir）。この環境のリポジトリでコミットしてください"
@@ -501,7 +574,7 @@ mem_on_cmd() { # [folder of the memory]
     info "次にすること:
   1. $dir/sources.toml の [abw] に、取り込む作業を書く（書いていない作業は取り込まない）
   2. scripts/ws memory import
-  3. 非公開のリポジトリを作って push する（別の PC でも使うなら）: cd $dir && gh repo create $(basename "$dir") --private --source . --push"
+  3. 別の PC でも使うなら、非公開のリポジトリを作って push する: cd '$dir' && gh repo create '$(basename "$dir")' --private --source . --push"
   fi
 }
 
@@ -544,7 +617,9 @@ cmd_memory() {
       done
       mem_on || die "この環境はメモリを使っていません（使うには scripts/ws memory on）"
       if [ "$folder" = . ]; then   # the work this is called from
-        folder=$(pwd -P); folder=${folder#"$(works_real)"/}; folder=${folder%%/*}
+        folder=$(pwd -P)
+        case $folder in "$(works_real)"/?*) ;; *) die "作業フォルダの中ではありません: $folder" ;; esac
+        folder=${folder#"$(works_real)"/}; folder=${folder%%/*}
       fi
       [ -n "$folder" ] || [ -z "$status" ] || die "--status は、作業を 1 つ決めたときだけ使えます"
       [ -z "$folder" ] || [ -d "$WORKSPACES/$folder" ] || die "作業フォルダがありません: $WORKSPACES/$folder"
@@ -1474,7 +1549,7 @@ cmd_remove() {
       printf '%s\n' "$why" >&2
       die "消すと失われるものがあるので、消していません: ${folder}（それでも消すなら --force）"
     fi
-    mem_keep "$folder"
+    mem_keep "$folder" || [ $force = 1 ] || die "メモリに入っていないので、消していません: ${folder}（それでも消すなら --force）"
     rm -rf "$p" || die "消せませんでした: $p"
     info "消しました: workspaces/$folder"
   elif [ $forget = 0 ] || [ $listed = 0 ]; then
@@ -2237,11 +2312,7 @@ cmd_language() {
     lang=$(printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
     [ -n "$lang" ] || die "言語の名前がありません"
     case $lang in *[[:cntrl:]]*) die "言語の名前ではありません" ;; esac
-    if [ -f "$CONF" ] && grep -q '^language=' "$CONF"; then
-      awk -v l="$lang" 'index($0, "language=") == 1 { print "language=" l; next } { print }' "$CONF" > "$T/conf" && cat "$T/conf" > "$CONF"
-    else
-      printf 'language=%s\n' "$lang" >> "$CONF"
-    fi
+    conf_set language "$lang"
     info "この環境の言語: ${lang}（これから作る作業に使われます。作成済みの作業は、その作業の $LANGUAGE_FILE のままです）"
     return 0
   fi

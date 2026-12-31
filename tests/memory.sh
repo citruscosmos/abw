@@ -24,28 +24,33 @@ cat > "$TMP/bin/uv" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$UV_LOG"
 while [ $# -gt 0 ] && [ "$1" != amem ] && [ "$1" != amem-mcp ]; do shift; done
-echo "$1 root=$AMEM_ROOT ns=${AMEM_NAMESPACE:-} write=${AMEM_MCP_WRITE:-}" >> "$UV_LOG"
+echo "$1 root=$AMEM_ROOT ns=${AMEM_NAMESPACE:-} write=${AMEM_MCP_WRITE:-}${AMEM_VIEW:-}" >> "$UV_LOG"
 shift
 case "${1:-} ${2:-}" in
   "init "*) mkdir -p "$AMEM_ROOT"/records "$AMEM_ROOT"/entities "$AMEM_ROOT"/journal; echo '.index/' > "$AMEM_ROOT/.gitignore"; echo '# [abw]' > "$AMEM_ROOT/sources.toml" ;;
   "import abw")
     [ -z "${STUB_FAIL:-}" ] || { echo "error: [bad_sources] broken"; exit 2; }
     case "$*" in *family-trip*) echo "abw: 2026-01-15_family-trip is not among the works in sources.toml, so nothing was brought in"; exit 0 ;; esac
-    echo run >> "$AMEM_ROOT/journal/imports.jsonl"
-    [ -z "${STUB_NEW:-}" ] || printf '%s\n' "$STUB_NEW" > "$AMEM_ROOT/records/r-$$.md"
+    echo "run $$" >> "$AMEM_ROOT/journal/imports.jsonl"
+    [ -z "${STUB_SAME:-}" ] || { printf 'the same\nrecorded_at: %s\n' "$$" > "$AMEM_ROOT/records/same.md"; echo "abw: 1 units, added 1 (superseding 0)"; exit 0; }
+    [ -z "${STUB_HANG:-}" ] || { echo half > "$AMEM_ROOT/records/half.md"; sleep 2; }
+    [ -z "${STUB_NEW:-}" ] || printf 'source: a/b.md#L3\n%s\n' "$STUB_NEW" > "$AMEM_ROOT/records/r-$$.md"
     echo "abw: 3 units, added ${STUB_NEW:+1}${STUB_NEW:-0} (superseding 0), unchanged 2, duplicate 0, error 0" | sed 's/added 1.* (super/added 1 (super/' ;;
   *) echo "said: $*" ;;
 esac
 STUB
 cat > "$TMP/bin/gitleaks" <<'STUB'
 #!/usr/bin/env bash
-git diff --cached | grep -q SECRETVALUE && { echo "File: records/x.md"; exit 1; }
+git diff --cached | grep -q SECRETVALUE && { echo "File:        $(git diff --cached --name-only | grep records)"; echo "Secret:      SECRETVALUE"; exit 1; }
 exit 0
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/bin/pre-commit"
-printf '#!/usr/bin/env bash\necho "${STUB_VISIBILITY:-PRIVATE}"\n' > "$TMP/bin/gh"
+# git, but for the question whether a stranger can read a repository on the web, which PUBLIC answers
+printf '#!/usr/bin/env bash\ncase " $* " in *" ls-remote https://"*) echo "$*" >> "$ASKED"; [ -n "${PUBLIC:-}" ]; exit ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$TMP/bin/git"
+export ASKED=$TMP/asked; : > "$ASKED"
+printf '[url "%s/"]\n\tinsteadOf = git@example.com:acme/\n' "$TMP" >> "$TMP/gitconfig"
 chmod +x "$TMP/bin/"*
-export PATH=$TMP/bin:$PATH UV_LOG=$TMP/uv.log AMEM_NAMESPACE=someone/else AMEM_MCP_WRITE=1; : > "$UV_LOG"
+export PATH=$TMP/bin:$PATH UV_LOG=$TMP/uv.log AMEM_NAMESPACE=someone/else AMEM_MCP_WRITE=1 AMEM_VIEW=all; : > "$UV_LOG"
 
 echo "== memory: off unless asked for"
 "$WS" new shop example >/dev/null 2>&1; "$WS" new family-trip example >/dev/null 2>&1
@@ -61,13 +66,16 @@ t "the tool is not run" '[ ! -s "$UV_LOG" ]'
 echo "== memory: on"
 o=$("$WS" memory on 2>&1); rc=$?
 t "a memory is made next to the environment, named after it" '[ $rc -eq 0 ] && [ -d "$M/records" ] && grep -qx "memory=on" "$R/ws.conf" && grep -qx "memory.dir=../abw-memory-home" "$R/ws.conf"'
-t "it is a repository of its own, with the check for secrets, and says what to do next" '[ -z "$(git -C "$M" status --porcelain)" ] && grep -q gitleaks "$M/.pre-commit-config.yaml" && grep -q "merge=union" "$M/.gitattributes" && has "sources.toml" && has "--private"'
+t "it is a repository of its own, with the check for secrets, and says what to do next" '[ -z "$(git -C "$M" status --porcelain)" ] && grep -q gitleaks "$M/.pre-commit-config.yaml" && has "sources.toml" && has "--private"'
 t "the comments and the other settings of ws.conf stay" 'grep -qx "language=日本語" "$R/ws.conf" && [ "$(grep -c "^#" "$R/ws.conf")" = "$(grep -c "^#" "$SRC/ws.conf")" ]'
 "$WS" memory on >/dev/null 2>&1; t "again changes nothing" '[ "$(grep -c "^memory" "$R/ws.conf")" = 2 ] && [ "$(git -C "$M" rev-list --count HEAD)" = 1 ]'
 mkdir "$TMP/other"; echo x > "$TMP/other/f"
 o=$("$WS" memory on "$TMP/other" 2>&1); rc=$?; t "a folder of something else is refused" '[ $rc -ne 0 ] && has "メモリではないフォルダ" && grep -qx "memory.dir=../abw-memory-home" "$R/ws.conf"'
-git init -q --bare "$TMP/mem.git"; git -C "$M" remote add origin "$TMP/mem.git"; git -C "$M" push -q -u origin main 2>/dev/null
-o=$(STUB_VISIBILITY=PUBLIC "$WS" memory on 2>&1); rc=$?; t "a public repository is refused" '[ $rc -ne 0 ] && has "公開のリポジトリ"'
+git init -q --bare "$TMP/mem.git"; git -C "$M" remote add origin git@example.com:acme/mem.git; git -C "$M" push -q -u origin main 2>/dev/null
+o=$(PUBLIC=1 "$WS" memory on 2>&1); rc=$?; t "a repository anyone can read is refused, whoever keeps it" '[ $rc -ne 0 ] && has "公開のリポジトリ" && grep -q "ls-remote https://example.com/acme/mem.git HEAD" "$ASKED"'
+o=$("$WS" memory on "$R/memory" 2>&1); rc=$?; t "a memory is not made inside the environment" '[ $rc -ne 0 ] && [ ! -e "$R/memory" ]'
+cp "$R/ws.conf" "$TMP/conf"; printf 'language=日本語' > "$R/ws.conf"; "$WS" memory on >/dev/null 2>&1
+t "a last line without an end is not written into" 'grep -qx "language=日本語" "$R/ws.conf" && grep -qx "memory=on" "$R/ws.conf"'; cp "$TMP/conf" "$R/ws.conf"
 t "the tool is one version, with its dependencies of one day" 'grep -q "exclude-newer 20[0-9-]*T.* abw-memory\[mcp,vector\] @ git+https://github.com/citruscosmos/abw-memory@[0-9a-f]\{40\} amem" "$UV_LOG"'
 
 echo "== memory: looking up in a work"
@@ -86,20 +94,51 @@ t "nothing new, no commit; all works without a folder" 'has "新しい記録 0 �
 o=$("$WS" memory import 2026-01-15_family-trip 2>&1); rc=$?; t "a work that is not named says so" '[ $rc -eq 0 ] && has "取り込む作業に入っていません"'
 t "--status needs a work, and the work has to be there" '! "$WS" memory import --status >/dev/null 2>&1 && ! "$WS" memory import 2026-01-15_nothere >/dev/null 2>&1'
 o=$(STUB_FAIL=1 "$WS" memory import 2>&1); rc=$?; t "a failure is told with its reason" '[ $rc -ne 0 ] && has "bad_sources"'
+o=$(cd "$R" && "$WS" memory import . 2>&1); rc=$?; t "the work at hand has to be one" '[ $rc -ne 0 ] && has "作業フォルダの中ではありません"'
+clean() { [ -z "$(git -C "$M" status --porcelain)" ]; }
+pushed() { [ "$(git -C "$M" rev-parse HEAD)" = "$(git -C "$TMP/mem.git" rev-parse main)" ]; }
 o=$(STUB_NEW=SECRETVALUE "$WS" memory import 2>&1); rc=$?
-t "what looks like a secret is not committed, and its value not shown" '[ $rc -ne 0 ] && has "秘密情報らしいもの" && has "File: records" && ! has SECRETVALUE && [ "$(git -C "$M" rev-list --count HEAD)" = "$n" ] && [ -z "$(git -C "$M" diff --cached --name-only)" ]'
-o=$(STUB_NEW=two "$WS" memory import 2>&1); rc=$?
-t "changes that were there before are not committed along" '[ $rc -ne 0 ] && has "前からの未コミットの変更" && [ "$(git -C "$M" rev-list --count HEAD)" = "$n" ]'
-git -C "$M" clean -qfd records; git -C "$M" checkout -q -- .
-git clone -q "$TMP/mem.git" "$TMP/pc2"; echo other > "$TMP/pc2/records/pc2.md"; git -C "$TMP/pc2" add -A; git -C "$TMP/pc2" commit -qm "from another PC"; git -C "$TMP/pc2" push -q 2>/dev/null
-o=$(STUB_NEW=three "$WS" memory import 2>&1); t "what another PC added is taken in first" '[ -f "$M/records/pc2.md" ] && [ "$(git -C "$M" rev-parse HEAD)" = "$(git -C "$TMP/mem.git" rev-parse main)" ]'
+t "an import with what looks like a secret is taken back whole; the place is told, not the value" '[ $rc -ne 0 ] && has "秘密情報らしいもの" && has "元: a/b.md#L3" && ! has SECRETVALUE && [ "$(git -C "$M" rev-list --count HEAD)" = "$n" ] && clean && ! grep -rq SECRETVALUE "$M/records"'
+o=$(STUB_NEW=fixed "$WS" memory import 2>&1); rc=$?; t "and the next one goes through" '[ $rc -eq 0 ] && clean && pushed'
+echo '[abw]' >> "$M/sources.toml"; o=$(STUB_NEW=first "$WS" memory import 2>&1); rc=$?
+t "a change of what is brought in is committed with it" '[ $rc -eq 0 ] && clean && pushed && [ "$(git -C "$M" log -2 --format=%s | tail -1)" = "Change what is brought in" ]'
+echo mine > "$M/entities/mine.md"; n=$(git -C "$M" rev-list --count HEAD); o=$(STUB_NEW=two "$WS" memory import 2>&1); rc=$?
+t "changes that were there before are neither committed along nor lost" '[ $rc -ne 0 ] && has "前からの未コミットの変更" && [ "$(git -C "$M" rev-list --count HEAD)" = "$n" ] && [ -f "$M/entities/mine.md" ]'
+rm "$M/entities/mine.md"; git -C "$M" add -A; git -C "$M" commit -qm "by hand"
+o=$("$WS" memory import 2>&1); t "what was left to push goes with the next import, new records or not" 'pushed'
+o=$(PUBLIC=1 STUB_NEW=open "$WS" memory import 2>&1); rc=$?; t "nothing is pushed to a repository that has become public" '[ $rc -ne 0 ] && has "公開のリポジトリ" && ! pushed'
+"$WS" memory import >/dev/null 2>&1
+
+echo "== memory: two PCs"
+git clone -q "$TMP/mem.git" "$TMP/pc2"
+t "a clone without the folders git does not keep is a memory" '[ ! -d "$TMP/pc2/entities" ] && "$WS" memory on "$TMP/pc2" >/dev/null 2>&1 && "$LOOK" recent >/dev/null 2>&1; r=$?; "$WS" memory on "$M" >/dev/null 2>&1; [ $r -eq 0 ]'
+echo other > "$TMP/pc2/records/pc2.md"; git -C "$TMP/pc2" add -A; git -C "$TMP/pc2" commit -qm "from another PC"; git -C "$TMP/pc2" push -q 2>/dev/null
+o=$("$WS" memory import 2>&1); t "what another PC added is taken in before, also when nothing is new here" '[ -f "$M/records/pc2.md" ] && pushed'
+# the other PC pushes while an import is under way here
+printf '#!/usr/bin/env bash\n[ -e "%s" ] || { touch "%s"; cd "%s" && unset GIT_DIR GIT_INDEX_FILE && git pull -q && echo late > records/late.md && git add -A && git commit -qm late && git push -q; }\nexit 0\n' "$TMP/late" "$TMP/late" "$TMP/pc2" > "$M/.git/hooks/post-commit"; chmod +x "$M/.git/hooks/post-commit"
+o=$(STUB_NEW=mine "$WS" memory import 2>&1); t "a push that comes second takes the first one in" '[ -e "$TMP/late" ] && [ -f "$M/records/late.md" ] && pushed'; rm "$M/.git/hooks/post-commit"
+# both bring in the same record without knowing of each other
+git -C "$TMP/pc2" pull -q; printf 'the same\nrecorded_at: pc2\n' > "$TMP/pc2/records/same.md"; echo "run pc2" >> "$TMP/pc2/journal/imports.jsonl"; git -C "$TMP/pc2" add -A; git -C "$TMP/pc2" commit -qm same
+mv "$TMP/mem.git" "$TMP/mem.off"; o=$(STUB_SAME=1 "$WS" memory import 2>&1); rc=$?; mv "$TMP/mem.off" "$TMP/mem.git"
+t "without the remote an import is kept and told" '[ $rc -eq 0 ] && has "push できませんでした" && clean && ! pushed'
+git -C "$TMP/pc2" push -q 2>/dev/null; o=$(STUB_NEW=after "$WS" memory import 2>&1); rc=$?
+t "a record both brought in does not stop them: the pushed one stays, both journals too" '[ $rc -eq 0 ] && pushed && grep -q "recorded_at: pc2" "$M/records/same.md" && grep -q "run pc2" "$M/journal/imports.jsonl" && ! grep -rq "<<<<" "$M/journal" "$M/records"'
+# a ledger both changed is a person's to put together
+echo base > "$M/entities/e.md"; git -C "$M" add -A; git -C "$M" commit -qm e; git -C "$M" push -q; git -C "$TMP/pc2" pull -q
+echo pc2 > "$TMP/pc2/entities/e.md"; git -C "$TMP/pc2" commit -qam e2; git -C "$TMP/pc2" push -q 2>/dev/null; echo here > "$M/entities/e.md"; git -C "$M" commit -qam e1
+o=$("$WS" memory import 2>&1); t "a ledger both changed is left as it was, and told" 'has "食い違いを直す" && [ "$(cat "$M/entities/e.md")" = here ] && clean && [ ! -d "$M/.git/rebase-merge" ]'
+git -C "$M" reset -q --hard '@{upstream}'
+
+echo "== memory: interrupted"
+(STUB_HANG=1 exec "$WS" memory import >/dev/null 2>&1) & d=$!; sleep 1; kill -TERM $d; wait $d 2>/dev/null
+t "an import that is stopped leaves nothing half done" 'clean && [ ! -f "$M/records/half.md" ] && [ ! -d "$M/.index/ws-import.lock" ]'
 mkdir -p "$M/.index/ws-import.lock"; echo $$ > "$M/.index/ws-import.lock/pid"
 o=$(WS_MEMORY_WAIT=1 "$WS" memory import 2>&1); rc=$?; t "one import at a time" '[ $rc -ne 0 ] && has "ほかの取り込みが終わらない"'
 (exit 0) & d=$!; wait $d; echo $d > "$M/.index/ws-import.lock/pid"
 o=$(WS_MEMORY_WAIT=1 "$WS" memory import 2>&1); rc=$?; t "the mark of an import that died is not waited for" '[ $rc -eq 0 ] && [ ! -d "$M/.index/ws-import.lock" ]'
-mkdir "$TMP/hook"; printf '#!/usr/bin/env bash\necho "the hook says no"; exit 1\n' > "$M/.git/hooks/pre-commit"; chmod +x "$M/.git/hooks/pre-commit"
-o=$(STUB_NEW=four "$WS" memory import 2>&1); rc=$?; t "a refused commit is told with its reason" '[ $rc -ne 0 ] && has "the hook says no" && has "コミットできませんでした"'
-rm "$M/.git/hooks/pre-commit"; git -C "$M" clean -qfd records; git -C "$M" checkout -q -- .
+printf '#!/usr/bin/env bash\necho "the hook says no"; exit 1\n' > "$M/.git/hooks/pre-commit"; chmod +x "$M/.git/hooks/pre-commit"
+o=$(STUB_NEW=four "$WS" memory import 2>&1); rc=$?; t "a refused commit is told with its reason" '[ $rc -ne 0 ] && has "the hook says no" && has "なかったことに" && clean'
+rm "$M/.git/hooks/pre-commit"
 
 echo "== memory: when a work ends"
 o=$("$WS" rename 2026-01-15_shop shop-two 2>&1); t "rename tells what it means for the memory" 'has "メモリでは、名前の変わった作業は別の作業"'
@@ -109,7 +148,8 @@ S=2026-01-15_shop-two; P=$R/workspaces/$S
 t "close imports the work with its state" '[ $rc -eq 0 ] && grep -q "import abw $R --folder $S --status$" "$UV_LOG" && has "閉じました"'
 "$WS" reopen "$S" >/dev/null 2>&1; o=$(STUB_FAIL=1 "$WS" close "$S" --force 2>&1); rc=$?
 t "a failure there is told, and the work closes" '[ $rc -eq 0 ] && has "メモリに入りきっていません" && has "閉じました"'
-: > "$UV_LOG"; o=$("$WS" remove "$S" --force 2>&1); t "remove imports before the folder goes" 'grep -q "import abw $R --folder $S --status$" "$UV_LOG" && [ ! -d "$P" ]'
+o=$(STUB_FAIL=1 "$WS" remove "$S" 2>&1); rc=$?; t "remove keeps a work the memory did not take" '[ $rc -ne 0 ] && has "メモリに入っていないので" && [ -d "$P" ]'
+: > "$UV_LOG"; o=$("$WS" remove "$S" 2>&1); t "remove imports before the folder goes" 'grep -q "import abw $R --folder $S --status$" "$UV_LOG" && [ ! -d "$P" ]'
 
 echo "== memory: missing on this PC, and off again"
 mv "$M" "$M.away"; o=$("$WS" memory 2>&1); rc=$?; t "says how to get it" '[ $rc -ne 0 ] && has "git clone"'
