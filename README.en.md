@@ -15,7 +15,7 @@ You ask the harness you use (Claude Code, OpenCode, Codex, Antigravity) in plain
 | 📚 Contents | |
 | --- | --- |
 | 🚀 **Start** | [What abw aims for](#-what-abw-aims-for) · [How to use it](#-how-to-use-it-by-prompt) · [First setup (for agents)](#-for-agents-first-setup) · [Approval on first open](#-approval-on-first-open) |
-| 🏃 **Run** | [Retrospectives](#-retrospectives-the-loop-that-grows-autonomy-with-use) · [The list of works](#-the-list-of-works-which-work-is-waiting-for-what) · [Unattended runs](#-unattended-runs-making-progress-while-nobody-is-there) · [Environment knowledge](#-environment-knowledge-facts-kept-across-works) |
+| 🏃 **Run** | [Retrospectives](#-retrospectives-the-loop-that-grows-autonomy-with-use) · [The list of works](#-the-list-of-works-which-work-is-waiting-for-what) · [Unattended runs](#-unattended-runs-making-progress-while-nobody-is-there) · [Environment knowledge](#-environment-knowledge-facts-kept-across-works) · [Environment memory](#-environment-memory-looking-up-the-past-when-works-grow-many) |
 | 🔧 **Adapt** | [The language of a work](#-the-language-of-a-work) · [The model of a work](#-the-model-of-a-work) · [Kinds of work and quality criteria](#-kinds-of-work-and-quality-criteria) · [Adding roles and skills](#-adding-roles-and-skills) |
 | 🔍 **Look closer** | [Layout](#-layout) · [How abw deals with harnesses](#-how-abw-deals-with-harnesses) · [What a work contains](#-what-a-work-contains) · [Reference: skills and commands](#-reference-skills-and-commands) · [Tests](#-tests) |
 | 🔐 **Use it safely** | [Handling secrets](#-handling-secrets) · [License and responsibility](#-license-and-responsibility) |
@@ -226,7 +226,7 @@ retro/           records of retrospectives (YYYY-MM-DD.md; made in each environm
 knowledge/       environment knowledge (facts kept across works; pages are made in each environment's clone)
 MIGRATION.md     what to do on the side of the environment, the PC and existing works after taking in upstream
 workspaces.txt
-ws.conf          the settings of this environment (the language and the models of works made from now on)
+ws.conf          the settings of this environment (the language and the models of works made from now on, whether the memory is used)
 workspaces/
 ```
 
@@ -391,6 +391,29 @@ A place for what was learned in a work (about the target systems, tools, counter
 - It cannot be changed from inside a work (the hook and the plugin refuse). A work writes to "未整理", and the retrospective brings it into the pages. Having a single writer prevents contradictions and duplicates.
 - The form of a page is in [knowledge/README.md](knowledge/README.md); what a page must satisfy is under "知識" (knowledge) in the quality criteria (the source can be traced, confirmed facts and guesses are kept apart, what the user decided is not rewritten by guesswork, what is out of date is removed).
 
+## 🗃️ Environment memory (looking up the past when works grow many)
+
+It gathers what works decided, did and found out as single records in one place, so that a session of any work can look them up. **It is off by default.** The tool is [abw-memory](https://github.com/citruscosmos/abw-memory); the data is a private repository of your own, apart from the environment.
+
+- **It fits** when there are so many works that you want to take some off your PC, or when the originals are spread over work folders, GitHub and other places.
+- **It does not fit** when the works are at hand and few. Compared with 17 works (about 4 MB of Markdown), an agent that read the folders directly was more accurate. Start with environment knowledge (the section above), and turn to this when that is not enough.
+
+**To start**, ask "I want to use the memory" in the environment's folder. The `ws-memory` skill asks which works to bring in and sets it up. It needs [uv](https://docs.astral.sh/uv/).
+
+| What | Command | When |
+| --- | --- | --- |
+| Use it, stop using it | `scripts/ws memory on` / `off` | once, at first |
+| Bring in | `scripts/ws memory import [<work folder>]` | at the end of a session, when a work is closed or removed from the PC (that work only), in a retrospective (all) |
+| Look up | `.roles/common/plugins/memory search "<question>"` and others | by the agent, before asking you or finding something out again |
+
+- **What goes in**: of the works named in the memory's `sources.toml`, the files `AGENTS.md` and `.ai/decisions.md`, `.ai/log/`, and the documents under `input/`, `work/` and `output/`; and the environment knowledge. Conversation records do not. A work that is not named there does not go in even when asked for by name.
+- **Who can look it up**: every work of this environment. Leave a work that must not mix out of `sources.toml`.
+- **A session of a work only reads.** The memory is written by importing alone, without an LLM. What was imported is checked with gitleaks, then committed and pushed.
+- **Network**: the tool (a fixed version) comes from GitHub and PyPI, the search models from Hugging Face at the first search. Records and questions are not sent.
+- **Harnesses**: looking up is an ordinary command, the same in every harness. Codex, however, stops writing outside the work folder and the network (the tool and the index need them): with you present it needs your approval to run outside the sandbox, and in an unattended run it cannot look things up. To use it through MCP, register `.roles/common/plugins/memory mcp` as an MCP server in the harness of the work (read only).
+- **It is made for Japanese records**: the search models are for Japanese, and other languages have not been checked.
+- **Renaming a work** makes it another work to the memory: the records under the old name stay, and it comes in again under the new one.
+
 ## 🌐 The language of a work
 
 Each work has a language the agent uses. The default is Japanese.
@@ -503,6 +526,7 @@ They are in `.claude/skills/` at the top of the repository and are used in sessi
 | `ws-run` | Unattended runs. Carries a work forward with nobody present until nothing is left to do. Adds what unattended sessions may do, as the user decides |
 | `ws-sessions` | After the PC was restarted, opens the harness sessions that were open on this PC again, going on with the conversations they had open. Sets up or removes doing so automatically at startup |
 | `ws-update` | Takes in updates from upstream (abw itself) and does what is needed on the side of the environment, the PC and existing works |
+| `ws-memory` | Starts using the environment's memory, brings records in, looks after it, stops using it |
 | `ws-retro` | Retrospective. Picks up each work's records and the points where a person stepped in, and sorts them into the work, the environment's roles, the environment's knowledge and upstream |
 
 In sessions opened in a work folder, the skills of its roles are used (`roles/skills-catalog.md`; the common role has `session-start`, `session-end` and `run-unattended`).
@@ -525,6 +549,7 @@ In sessions opened in a work folder, the skills of its roles are used (`roles/sk
 | `scripts/ws run <folder> ["request"] [--only] [--from <session id>] [--max <n>] [--timeout <seconds>] [--recover] [--json] [--harness <name>] [-- <args>]` | Carries a work forward with nobody present (the harness is chosen with `--harness`; default `claude`). Continues sessions until nothing is left to do (up to 5). `--from` starts as the continuation of the conversation where instructions were given. It may read, change things inside the work folder, and do what its roles' `unattended.allow` lists. Each session is recorded in `.ai/runs.tsv`. For another program calling it: `--only`, `--timeout`, `--recover`, `--json` ("Calling it from another program") |
 | `scripts/ws sessions [save\|restore\|autostart on\|off]` | Records the harness sessions that are open on this PC, with their folder and conversation (`save`; also those outside the works and outside tmux, but not unattended runs), and after the PC was restarted starts the recorded ones that are not running again in tmux, going on with the same conversation (`restore`). `autostart on` makes this PC run `restore` a minute after it starts and `save` every 5 minutes (systemd user units, or cron where there are none). Without arguments: the record, and whether each is running |
 | `scripts/ws language [<language>]` | Shows the language of this environment. With a name, sets it (used for works made from then on) |
+| `scripts/ws memory [on [<folder>] \| off \| import [<work folder>\|.] [--status] \| amem <argument>...]` | The memory of the environment. Without an argument: whether it is used, where it is, how many records. `on` / `off` start and stop using it, `import` brings in what is new, commits and pushes, `amem` runs the tool as it is |
 | `scripts/ws harness` | Shows the supported harnesses: name, whether it is on this PC and its version, and whether unattended runs can use it |
 | `scripts/ws status [--no-fetch]` | Shows what to do in this environment (nothing when there is nothing): a retrospective that is due, the number of works waiting for the user or stalled, updates upstream |
 | `scripts/ws retro [<folder>]` | Shows the material for a retrospective: the unsorted records of each work, the number of sessions and user turns since the last retrospective, the trend by month, what unattended runs were stopped from doing, the number of knowledge pages and the size of their list. With `<folder>`, the user's turns in that work |

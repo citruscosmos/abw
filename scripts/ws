@@ -359,6 +359,205 @@ install_hook() { # project-dir
   fi
 }
 
+# --- memory -----------------------------------------------------------------
+
+# The memory of this environment (ws.conf memory=on): what the works decided, did and found out,
+# as records in a repository of its own, made and searched with abw-memory. Written only here, by
+# importing the files of the works; a session reads it with roles/common/plugins/memory.
+MEM_ROOT=$ROOT
+. "$ROLES_DIR/common/plugins/memory-lib.sh"
+
+conf_set() { # key value
+  if [ -f "$CONF" ] && grep -q "^$1=" "$CONF"; then
+    K=$1 V=$2 awk 'index($0, ENVIRON["K"] "=") == 1 { print ENVIRON["K"] "=" ENVIRON["V"]; next } { print }' "$CONF" > "$T/conf" && cat "$T/conf" > "$CONF"
+  else
+    printf '%s=%s\n' "$1" "$2" >> "$CONF"
+  fi
+}
+
+mem_repo() { [ "$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" = "$1" ]; } # dir: a repository of its own
+
+mem_missing() { # dir
+  echo "メモリがこの PC にありません: $1（ほかの PC で作ったものなら、そのリポジトリをここに git clone する。まだ作っていなければ scripts/ws memory on。場所は ws.conf の memory.dir）"
+}
+
+# git without a question to answer, and without waiting long for a remote that is not there
+mem_git() { # dir argument...
+  local dir=$1
+  shift
+  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=5}" git -C "$dir" "$@"
+}
+
+# Commits what an import added, after the check for secrets, and pushes it.
+mem_commit() { # dir message
+  local dir=$1 c=""
+  command -v gitleaks >/dev/null 2>&1 || { warn "gitleaks がないので、メモリの変更をコミットしていません: $dir"; return 1; }
+  for c in "$dir/.gitleaks.toml" "$ROOT/.gitleaks.toml" ""; do [ -f "$c" ] && break; done
+  git -C "$dir" add -A || return 1
+  if ! (cd "$dir" && gitleaks git --pre-commit --staged --redact --no-banner -v ${c:+--config "$c"}) > "$T/leaks" 2>&1; then
+    git -C "$dir" reset -q
+    grep -E '^(File|RuleID|Line):' "$T/leaks" >&2
+    warn "秘密情報らしいものがあるので、メモリの変更をコミットしていません: ${dir}（上のファイルを確かめ、元の作業の記録も直す）"
+    return 1
+  fi
+  git -C "$dir" commit -q -m "$2" > "$T/commit" 2>&1 || { git -C "$dir" reset -q; cat "$T/commit" >&2; warn "メモリの変更をコミットできませんでした: $dir"; return 1; }
+  [ -n "$(git -C "$dir" remote)" ] || return 0
+  mem_git "$dir" push -q > /dev/null 2>&1 && return 0
+  { mem_git "$dir" pull -q --rebase && mem_git "$dir" push -q; } > /dev/null 2>&1 && return 0
+  git -C "$dir" rebase --abort > /dev/null 2>&1
+  warn "メモリを push できませんでした（コミットはしてあります）: $dir"
+  return 1
+}
+
+# Brings what is new in the works into the memory: all the works its sources.toml names, or one
+# (only if it is named there). One at a time on this PC. Fails when something is left to see to.
+mem_import() { # [folder [--status]]
+  local dir lock n=0 rc dirty=0 added
+  dir=$(mem_dir)
+  mem_there "$dir" || { warn "$(mem_missing "$dir")"; return 1; }
+  lock=$dir/.index/ws-import.lock
+  mkdir -p "$dir/.index"
+  while ! mkdir "$lock" 2>/dev/null; do
+    if [ -s "$lock/pid" ] && ! kill -0 "$(cat "$lock/pid")" 2>/dev/null; then rm -rf "$lock"; continue; fi
+    n=$((n + 1))
+    [ "$n" -le "${WS_MEMORY_WAIT:-120}" ] || { warn "ほかの取り込みが終わらないので、メモリに取り込んでいません（動いていなければ $lock を消す）"; return 1; }
+    sleep 1
+  done
+  echo $$ > "$lock/pid"
+  if mem_repo "$dir"; then
+    if [ -n "$(git -C "$dir" status --porcelain)" ]; then
+      dirty=1
+    elif git -C "$dir" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1; then
+      mem_git "$dir" pull -q --rebase >/dev/null 2>&1 || { git -C "$dir" rebase --abort >/dev/null 2>&1; warn "メモリの新しい版を取り込めませんでした（手元の版に足します）: $dir"; }
+    fi
+  fi
+  set -- "$dir" ${1:+--folder "$1"} ${2:+"$2"}
+  shift
+  mem_tool amem "$dir" import abw "$WS_HOME_DIR" "$@" > "$T/import" 2>&1; rc=$?
+  added=$(num "$(sed -n 's/.*, added \([0-9][0-9]*\).*/\1/p' "$T/import" | head -n 1)")
+  if [ $rc -ne 0 ]; then
+    cat "$T/import" >&2
+    warn "メモリに取り込めなかったものがあります"
+  elif grep -q "is not among the works" "$T/import"; then
+    info "メモリ: $2 は取り込む作業に入っていません（$dir/sources.toml の works）"
+  else
+    info "メモリ: 新しい記録 $added 件"
+  fi
+  if ! mem_repo "$dir"; then
+    :   # a folder without a repository of its own: whoever keeps it commits it
+  elif [ $dirty = 1 ]; then
+    warn "メモリに前からの未コミットの変更があるので、コミットしていません。確かめてコミットしてください: $dir"
+    rc=1
+  else
+    # an import that brought nothing in leaves only its line in the list of imports: not worth a commit
+    [ "$(git -C "$dir" status --porcelain)" != " M journal/imports.jsonl" ] || [ "$added" != 0 ] || git -C "$dir" checkout -q -- journal/imports.jsonl
+    [ -z "$(git -C "$dir" status --porcelain)" ] || mem_commit "$dir" "Import ${2:-all works}: $added records" || rc=1
+  fi
+  rm -rf "$lock"
+  return $rc
+}
+
+# For the commands that end a work: when memory is on; a failure there does not stop them.
+mem_keep() { # folder
+  mem_on || return 0
+  mem_import "$1" --status || warn "この作業はメモリに入りきっていません。上の理由を直してから: scripts/ws memory import $1 --status"
+}
+
+mem_on_cmd() { # [folder of the memory]
+  local dir=${1:-} new=0 v
+  if [ -n "$dir" ]; then
+    case $dir in /*) ;; *) dir=$(pwd -P)/$dir ;; esac
+    [ ! -d "$dir" ] || dir=$(cd -P "$dir" && pwd -P)
+  else
+    dir=$(mem_dir)
+  fi
+  [ -d "$(dirname "$dir")" ] || die "置き場がありません: $(dirname "$dir")"
+  dir=$(cd -P "$(dirname "$dir")" && pwd -P)/$(basename "$dir")
+  [ "$dir" != "$ROOT" ] || die "環境のフォルダそのものは、メモリにできません: $dir"
+  if ! mem_there "$dir"; then
+    [ ! -e "$dir" ] || [ -z "$(ls -A "$dir" 2>/dev/null)" ] || die "メモリではないフォルダです: $dir"
+    new=1
+  elif command -v gh >/dev/null 2>&1 && mem_repo "$dir" && [ -n "$(git -C "$dir" remote)" ]; then
+    v=$(cd "$dir" && gh repo view --json visibility -q .visibility 2>/dev/null)
+    [ "$v" != PUBLIC ] || die "公開のリポジトリなので、メモリに使えません: ${dir}（作業の記録が公開される）"
+  fi
+  # the first run fetches the tool; nothing is set when it does not work
+  if [ $new = 1 ]; then
+    mem_tool amem "$dir" init >/dev/null || die "メモリを作れませんでした: $dir"
+    printf '%s\n' '# Both sides of a file that is only added to are kept when two PCs wrote to it.' 'journal/*.jsonl merge=union' > "$dir/.gitattributes"
+    cp "$HOME_TEMPLATE/.pre-commit-config.yaml" "$dir/.pre-commit-config.yaml"
+    if ! mem_repo "$dir"; then
+      git init -q -b main "$dir" && install_hook "$dir"
+      git -C "$dir" add -A && git -C "$dir" commit -q -m "Start the memory" || warn "最初のコミットができませんでした: $dir"
+    fi
+    info "メモリを作りました: $dir"
+  else
+    mem_tool amem "$dir" recent --limit 1 >/dev/null || die "メモリの道具が動きませんでした"
+  fi
+  conf_set memory on
+  conf_set memory.dir "$(rel_path "$ROOT" "$dir")"
+  info "この環境でメモリを使います（ws.conf の memory=on、memory.dir）。この環境のリポジトリでコミットしてください"
+  if [ $new = 1 ]; then
+    info "次にすること:
+  1. $dir/sources.toml の [abw] に、取り込む作業を書く（書いていない作業は取り込まない）
+  2. scripts/ws memory import
+  3. 非公開のリポジトリを作って push する（別の PC でも使うなら）: cd $dir && gh repo create $(basename "$dir") --private --source . --push"
+  fi
+}
+
+mem_show() {
+  local dir n
+  if ! mem_on; then info "メモリ: 使っていない（使うには scripts/ws memory on）"; return 0; fi
+  dir=$(mem_dir)
+  if ! mem_there "$dir"; then warn "$(mem_missing "$dir")"; return 1; fi
+  info "メモリ: $dir"
+  info "記録: $(find "$dir/records" -name '*.md' | wc -l | tr -d ' ') 件"
+  info "取り込む元: $dir/sources.toml"
+  mem_uv >/dev/null || { warn "メモリの道具を動かす uv がありません（https://docs.astral.sh/uv/ の手順で入れる）"; return 1; }
+  if ! mem_repo "$dir"; then
+    info "git: このフォルダだけのリポジトリではないので、取り込んでもコミットしない"
+  else
+    n=$(repo_only_here "$dir" "メモリ")
+    [ -z "$n" ] || info "$n"
+  fi
+}
+
+cmd_memory() {
+  local sub=${1:-} folder="" status="" a
+  [ $# -gt 0 ] && shift
+  case $sub in
+    "") mem_show ;;
+    on)
+      [ $# -le 1 ] || die "使い方: ws memory on [<メモリのフォルダ>]"
+      mem_on_cmd "$@" ;;
+    off)
+      [ $# -eq 0 ] || die "使い方: ws memory off"
+      conf_set memory off
+      info "この環境でメモリを使わないようにしました（メモリのフォルダはそのまま）。この環境のリポジトリで ws.conf をコミットしてください" ;;
+    import)
+      for a in "$@"; do
+        case $a in
+          --status) status=--status ;;
+          -*) die "不明なオプション: $a" ;;
+          *) [ -z "$folder" ] || die "引数が多すぎます"; folder=$a ;;
+        esac
+      done
+      mem_on || die "この環境はメモリを使っていません（使うには scripts/ws memory on）"
+      if [ "$folder" = . ]; then   # the work this is called from
+        folder=$(pwd -P); folder=${folder#"$(works_real)"/}; folder=${folder%%/*}
+      fi
+      [ -n "$folder" ] || [ -z "$status" ] || die "--status は、作業を 1 つ決めたときだけ使えます"
+      [ -z "$folder" ] || [ -d "$WORKSPACES/$folder" ] || die "作業フォルダがありません: $WORKSPACES/$folder"
+      mem_import "$folder" $status ;;
+    amem)
+      mem_on || die "この環境はメモリを使っていません（使うには scripts/ws memory on）"
+      a=$(mem_dir)
+      mem_there "$a" || die "$(mem_missing "$a")"
+      mem_tool amem "$a" "$@" ;;
+    *) die "使い方: ws memory [on [<フォルダ>] | off | import [<作業フォルダ>|.] [--status] | amem <引数>...]" ;;
+  esac
+}
+
 # --- subcommands ------------------------------------------------------------
 
 # The models a new work starts with, one line per harness: harness<TAB>model. From ws.conf
@@ -1170,6 +1369,7 @@ $refs"
     end_tmux "$folder"
     finish_sessions "$p" || warn "会話記録を最後まで保存できていません（上の理由を直して、scripts/ws retro $folder で保存し直せます）: $folder"
     save_sessions "$p" || warn "会話記録をコミット・push できませんでした: $folder"
+    mem_keep "$folder"
   elif [ $force = 0 ]; then
     die "作業フォルダが手元になく、状態を確かめられません: ${folder}（このまま閉じるなら --force）"
   fi
@@ -1237,6 +1437,7 @@ cmd_rename() {
   fi
   [ -d "$q" ] && { do_link "$new" "$(proj_field "$new" 3)" || warn "リンクの張り直しに失敗しました: $new"; }
   info "名前を変えました: $folder -> $new"
+  mem_on && warn "メモリでは、名前の変わった作業は別の作業になります。次に取り込むと、前の名前の記録を残したまま、新しい名前で入ります（$(mem_dir)/sources.toml の works も確かめる）"
   [ $listed = 1 ] && info "この環境のリポジトリで workspaces.txt をコミットしてください。ほかの環境では、それを取り込んだあとに同じ ws rename を実行すると、フォルダの名前が変わります。"
   return 0
 }
@@ -1273,6 +1474,7 @@ cmd_remove() {
       printf '%s\n' "$why" >&2
       die "消すと失われるものがあるので、消していません: ${folder}（それでも消すなら --force）"
     fi
+    mem_keep "$folder"
     rm -rf "$p" || die "消せませんでした: $p"
     info "消しました: workspaces/$folder"
   elif [ $forget = 0 ] || [ $listed = 0 ]; then
@@ -2297,6 +2499,12 @@ cmd_check() {
     home_hooked "$d" || problem "$d: コミット時の検査のフックが、このクローンに入っていません（$d で pre-commit install）"
   fi
 
+  if mem_on; then
+    d=$(mem_dir)
+    mem_there "$d" || warn "$(mem_missing "$d")"
+    mem_uv >/dev/null || warn "ws.conf の memory=on ですが、メモリの道具を動かす uv がありません"
+  fi
+
   # what a role has and a work that uses it does not: works get it with ws link. And instructions
   # that do not fit in what a session is told at its start (once for works with the same roles).
   : > "$T/rolesets"
@@ -2511,6 +2719,16 @@ cmd_help() {
   language [<言語>]
       この環境の言語を表示する。名前を付けると、その言語にする（ws.conf の language）。
       これから作る作業に使われる。対応する言語の一覧はなく、名前をエージェントが解釈する。
+  memory [on [<フォルダ>] | off | import [<作業フォルダ>|.] [--status] | amem <引数>...]
+      この環境のメモリ（作業の決定・経緯・分かったことを集めた、別の非公開リポジトリ。道具は
+      abw-memory）。標準では使わない。引数なし: 使っているか、場所、記録の件数。
+      on: 使う（ws.conf の memory=on と memory.dir）。フォルダがなければ作る。省くと、環境の隣の
+      abw-memory-<環境名>。off: 使うのをやめる（フォルダは残る）。
+      import: メモリの sources.toml にある作業のうち、新しいものを取り込み、秘密情報を検査して
+      コミット・push する。作業を 1 つ指すと、それだけ（. は今いる作業。sources.toml になければ
+      何も入れない。--status で .ai/status.md も）。使っている環境では、close と remove も行う。
+      amem: メモリの道具をそのまま動かす（台帳の手入れ、GitHub からの取り込みなど）。
+      作業のセッションから引くのは .roles/common/plugins/memory（読むだけ）。
   status [--no-fetch] [--session]
       この環境でやることを表示する（なければ何も表示しない）。振り返りの時期
       （まだ振り返っていない閉じた作業がある、「未整理」の記録が 5 件以上、または前回の
@@ -2565,6 +2783,7 @@ case $cmd in
   harness) cmd_harness "$@" ;;
   status) cmd_status "$@" ;;
   language) cmd_language "$@" ;;
+  memory) cmd_memory "$@" ;;
   retro) cmd_retro "$@" ;;
   sessions) cmd_sessions "$@" ;;
   help|-h|--help) cmd_help ;;
