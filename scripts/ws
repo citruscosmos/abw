@@ -389,19 +389,32 @@ mem_git() { # dir argument...
   GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=5}" git -C "$dir" "$@"
 }
 
-# Can anyone read this remote? Asked the way a stranger would, without this user's settings.
+# Can anyone read this remote? Asked the way a stranger would, over https and without this user's
+# settings. No, too, when there is no answer (a server only ssh reaches, no network).
 mem_public() { # dir remote
-  local u
-  u=$(git -C "$1" config --get "remote.$2.url") || return 1
+  local u host="" pid n=0
+  u=$(git -C "$1" remote get-url --push "$2" 2>/dev/null) || return 1   # with the user's short forms spelt out
   case $u in
-    https://*) u=https://${u#https://}; u=$(printf '%s\n' "$u" | sed 's|^https://[^/@]*@|https://|') ;;
-    ssh://*) u=$(printf '%s\n' "$u" | sed 's|^ssh://\([^/@]*@\)\{0,1\}\([^/:]*\)\(:[0-9]*\)\{0,1\}/|https://\2/|') ;;
-    /*|.*|file:*) return 1 ;;
-    *:*) u=$(printf '%s\n' "$u" | sed 's|^\([^/@]*@\)\{0,1\}\([^/:]*\):/*|https://\2/|') ;;
+    http://*|https://*|git://*) u=$(printf '%s\n' "${u#*://}" | sed 's|^[^/@]*@||') ;;
+    ssh://*) u=$(printf '%s\n' "${u#ssh://}" | sed 's|^[^/@]*@||; s|^\([^/:]*\):[0-9]*/|\1/|'); host=${u%%/*} ;;
+    /*|.*|*://*) return 1 ;;
+    *:*) u=$(printf '%s\n' "$u" | sed 's|^[^/@:]*@||; s|:/*|/|'); host=${u%%/*} ;;
     *) return 1 ;;
   esac
+  if [ -n "$host" ]; then   # the name may be one of ~/.ssh/config
+    n=$(ssh -G "$host" 2>/dev/null </dev/null | awk '$1 == "hostname" { print $2; exit }')
+    [ "$n" != ssh.github.com ] || n=github.com   # its door for ssh on the port of https
+    u=${n:-$host}/${u#*/} n=0
+  fi
   (cd / && HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true \
-    git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=5 ls-remote "$u" HEAD) >/dev/null 2>&1 </dev/null
+    exec git ls-remote "https://$u" HEAD) >/dev/null 2>&1 </dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    n=$((n + 1))
+    [ "$n" -le 40 ] || { kill "$pid" 2>/dev/null; break; }
+    sleep 0.2
+  done
+  wait "$pid" 2>/dev/null
 }
 
 # Takes in what other PCs pushed. A record both sides brought in has the same name and text and
@@ -444,7 +457,7 @@ mem_push() { # dir
   fi
   mem_git "$dir" push -q -u "$to" HEAD >/dev/null 2>&1 && return 0
   mem_pull "$dir" && mem_git "$dir" push -q -u "$to" HEAD >/dev/null 2>&1 && return 0
-  warn "メモリを push できませんでした（コミットはしてあり、次に取り込むときにもう一度試します。続くなら $dir で git pull --rebase をして、食い違いを直す）"
+  warn "メモリをリモートと合わせられませんでした（手元にはコミットしてあり、次に取り込むときにもう一度試します。続くなら、$dir で git pull --rebase をして食い違いを直す）"
 }
 
 # Puts back what an import that was not committed wrote (called only when nothing was uncommitted
@@ -465,7 +478,7 @@ mem_commit() { # dir message
   if ! (cd "$dir" && gitleaks git --pre-commit --staged --redact --no-banner -v ${c:+--config "$c"}) > "$T/leaks" 2>&1; then
     # where it came from, for the person who puts it right there; never the value
     sed -n 's/^File: *//p' "$T/leaks" | sort -u | while IFS= read -r c; do
-      echo "  $c（元: $(git -C "$dir" show ":$c" 2>/dev/null | sed -n 's/^source: *//p' | head -n 1)）" >&2
+      echo "  ${c}（元: $(git -C "$dir" show ":$c" 2>/dev/null | sed -n 's/^source: *//p' | head -n 1)）" >&2
     done
     git -C "$dir" reset -q
     warn "秘密情報らしいものがあります（上の場所）"
@@ -480,9 +493,13 @@ mem_commit() { # dir message
 # Brings what is new in the works into the memory: all the works its sources.toml names, or one
 # (only if it is named there). One at a time on this PC. Fails when something was not brought in.
 mem_import() { # [folder [--status]]
-  local dir lock n=0 rc clean=0 added
+  local dir lock n=0 rc clean=0 apart=0 added
   dir=$(mem_dir)
   mem_there "$dir" || { warn "$(mem_missing "$dir")"; return 1; }
+  if mem_repo "$dir" && ! git -C "$dir" symbolic-ref -q HEAD >/dev/null; then
+    warn "メモリのリポジトリが、どのブランチにもいません（rebase の途中など）。直してから取り込んでください: $dir"
+    return 1
+  fi
   lock=$dir/.index/ws-import.lock
   mkdir -p "$dir/.index"
   while ! mkdir "$lock" 2>/dev/null; do
@@ -497,8 +514,7 @@ mem_import() { # [folder [--status]]
     [ "$(git -C "$dir" status --porcelain | cut -c4-)" != sources.toml ] || mem_commit "$dir" "Change what is brought in"
     if [ -z "$(git -C "$dir" status --porcelain)" ]; then
       clean=1
-      ! git -C "$dir" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1 || mem_pull "$dir" ||
-        warn "メモリの新しい版を取り込めませんでした（手元の版に足します）: $dir"
+      ! git -C "$dir" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1 || mem_pull "$dir" || apart=1
       # stopped halfway, it leaves nothing behind
       MEM_UNDO=$dir MEM_LOCK=$lock
       trap 'mem_undo "$MEM_UNDO"; rm -rf "$MEM_LOCK"; exit 130' INT TERM HUP
@@ -521,7 +537,8 @@ mem_import() { # [folder [--status]]
       warn "この取り込みは、なかったことにしました。上の理由を（秘密情報なら、元の作業の記録で）直してから、もう一度取り込んでください"
     fi
     trap - INT TERM HUP
-    mem_push "$dir" || rc=1
+    if [ $apart = 1 ]; then warn "メモリをリモートと合わせられませんでした（手元にはコミットしてあり、次に取り込むときにもう一度試します。続くなら、$dir で git pull --rebase をして食い違いを直す）"
+    else mem_push "$dir" || rc=1; fi
   elif mem_repo "$dir"; then
     warn "メモリに前からの未コミットの変更があるので、コミットしていません。確かめてコミットしてください: $dir"
     rc=1

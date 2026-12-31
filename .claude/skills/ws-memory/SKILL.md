@@ -26,7 +26,7 @@ description: この環境のメモリ（作業の決定・経緯・分かった�
 ## いつ取り込まれるか
 
 - セッションの終わり（`session-end`）と、作業を閉じる・手元から消すとき（コマンドが行う）に、その作業だけ。閉じる・消すときは `.ai/status.md` も入る。
-- 振り返り（`ws-retro`）のときに、全部の作業と環境の知識。
+- 振り返り（`ws-retro`）のときに、全部の作業と環境の知識（作業の置き場を `WS_HOME` で分けているときは、知識は入らない）。
 - GitHub からは自動では入らない。`sources.toml` の `[github]` に書いて `scripts/ws memory amem import github`。
 
 ## 手入れ

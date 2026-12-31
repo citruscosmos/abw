@@ -27,7 +27,7 @@ while [ $# -gt 0 ] && [ "$1" != amem ] && [ "$1" != amem-mcp ]; do shift; done
 echo "$1 root=$AMEM_ROOT ns=${AMEM_NAMESPACE:-} write=${AMEM_MCP_WRITE:-}${AMEM_VIEW:-}" >> "$UV_LOG"
 shift
 case "${1:-} ${2:-}" in
-  "init "*) mkdir -p "$AMEM_ROOT"/records "$AMEM_ROOT"/entities "$AMEM_ROOT"/journal; echo '.index/' > "$AMEM_ROOT/.gitignore"; echo '# [abw]' > "$AMEM_ROOT/sources.toml" ;;
+  "init "*) [ -z "${STUB_FAIL:-}" ] || exit 1; mkdir -p "$AMEM_ROOT"/records "$AMEM_ROOT"/entities "$AMEM_ROOT"/journal; echo '.index/' > "$AMEM_ROOT/.gitignore"; echo '# [abw]' > "$AMEM_ROOT/sources.toml" ;;
   "import abw")
     [ -z "${STUB_FAIL:-}" ] || { echo "error: [bad_sources] broken"; exit 2; }
     case "$*" in *family-trip*) echo "abw: 2026-01-15_family-trip is not among the works in sources.toml, so nothing was brought in"; exit 0 ;; esac
@@ -46,7 +46,8 @@ exit 0
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/bin/pre-commit"
 # git, but for the question whether a stranger can read a repository on the web, which PUBLIC answers
-printf '#!/usr/bin/env bash\ncase " $* " in *" ls-remote https://"*) echo "$*" >> "$ASKED"; [ -n "${PUBLIC:-}" ]; exit ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$TMP/bin/git"
+printf '#!/usr/bin/env bash\ncase " $* " in *" remote get-url --push "*) [ -n "${RAW:-}" ] && { echo "$RAW"; exit; }; exec "%s" -C "$2" config "remote.$6.url" ;; *" ls-remote https://"*) echo "$*" >> "$ASKED"; [ -n "${PUBLIC:-}" ]; exit ;; esac\nexec "%s" "$@"\n' "$(command -v git)" "$(command -v git)" > "$TMP/bin/git"
+printf '#!/usr/bin/env bash\n[ "$2" = work-alias ] && echo "hostname example.com" || echo "hostname $2"\n' > "$TMP/bin/ssh"
 export ASKED=$TMP/asked; : > "$ASKED"
 printf '[url "%s/"]\n\tinsteadOf = git@example.com:acme/\n' "$TMP" >> "$TMP/gitconfig"
 chmod +x "$TMP/bin/"*
@@ -73,6 +74,13 @@ mkdir "$TMP/other"; echo x > "$TMP/other/f"
 o=$("$WS" memory on "$TMP/other" 2>&1); rc=$?; t "a folder of something else is refused" '[ $rc -ne 0 ] && has "メモリではないフォルダ" && grep -qx "memory.dir=../abw-memory-home" "$R/ws.conf"'
 git init -q --bare "$TMP/mem.git"; git -C "$M" remote add origin git@example.com:acme/mem.git; git -C "$M" push -q -u origin main 2>/dev/null
 o=$(PUBLIC=1 "$WS" memory on 2>&1); rc=$?; t "a repository anyone can read is refused, whoever keeps it" '[ $rc -ne 0 ] && has "公開のリポジトリ" && grep -q "ls-remote https://example.com/acme/mem.git HEAD" "$ASKED"'
+for u in https://me:token@example.com/acme/mem.git http://example.com/acme/mem.git git://example.com/acme/mem.git ssh://git@example.com:22/acme/mem.git work-alias:acme/mem.git git@work-alias:acme/mem.git; do
+  : > "$ASKED"; RAW=$u PUBLIC=1 "$WS" memory on >/dev/null 2>&1; rc=$?
+  t "also written as $u" '[ $rc -ne 0 ] && grep -q "ls-remote https://example.com/acme/mem.git HEAD$" "$ASKED"'
+done
+mkdir "$TMP/abw-first"; (cd "$R" && tar --exclude='./workspaces/*' -cf - .) | (cd "$TMP/abw-first" && tar -xf -); echo language=日本語 > "$TMP/abw-first/ws.conf"
+o=$(STUB_FAIL=1 "$TMP/abw-first/scripts/ws" memory on 2>&1); rc=$?; o2=$("$TMP/abw-first/scripts/ws" memory on 2>&1); r2=$?
+t "a first run without the tool sets nothing and can be done again" '[ $rc -ne 0 ] && [ $r2 -eq 0 ] && [ -f "$TMP/abw-memory-first/sources.toml" ]'
 o=$("$WS" memory on "$R/memory" 2>&1); rc=$?; t "a memory is not made inside the environment" '[ $rc -ne 0 ] && [ ! -e "$R/memory" ]'
 cp "$R/ws.conf" "$TMP/conf"; printf 'language=日本語' > "$R/ws.conf"; "$WS" memory on >/dev/null 2>&1
 t "a last line without an end is not written into" 'grep -qx "language=日本語" "$R/ws.conf" && grep -qx "memory=on" "$R/ws.conf"'; cp "$TMP/conf" "$R/ws.conf"
@@ -120,18 +128,19 @@ o=$(STUB_NEW=mine "$WS" memory import 2>&1); t "a push that comes second takes t
 # both bring in the same record without knowing of each other
 git -C "$TMP/pc2" pull -q; printf 'the same\nrecorded_at: pc2\n' > "$TMP/pc2/records/same.md"; echo "run pc2" >> "$TMP/pc2/journal/imports.jsonl"; git -C "$TMP/pc2" add -A; git -C "$TMP/pc2" commit -qm same
 mv "$TMP/mem.git" "$TMP/mem.off"; o=$(STUB_SAME=1 "$WS" memory import 2>&1); rc=$?; mv "$TMP/mem.off" "$TMP/mem.git"
-t "without the remote an import is kept and told" '[ $rc -eq 0 ] && has "push できませんでした" && clean && ! pushed'
+t "without the remote an import is kept and told" '[ $rc -eq 0 ] && has "合わせられませんでした" && clean && ! pushed'
 git -C "$TMP/pc2" push -q 2>/dev/null; o=$(STUB_NEW=after "$WS" memory import 2>&1); rc=$?
 t "a record both brought in does not stop them: the pushed one stays, both journals too" '[ $rc -eq 0 ] && pushed && grep -q "recorded_at: pc2" "$M/records/same.md" && grep -q "run pc2" "$M/journal/imports.jsonl" && ! grep -rq "<<<<" "$M/journal" "$M/records"'
 # a ledger both changed is a person's to put together
 echo base > "$M/entities/e.md"; git -C "$M" add -A; git -C "$M" commit -qm e; git -C "$M" push -q; git -C "$TMP/pc2" pull -q
 echo pc2 > "$TMP/pc2/entities/e.md"; git -C "$TMP/pc2" commit -qam e2; git -C "$TMP/pc2" push -q 2>/dev/null; echo here > "$M/entities/e.md"; git -C "$M" commit -qam e1
-o=$("$WS" memory import 2>&1); t "a ledger both changed is left as it was, and told" 'has "食い違いを直す" && [ "$(cat "$M/entities/e.md")" = here ] && clean && [ ! -d "$M/.git/rebase-merge" ]'
+o=$("$WS" memory import 2>&1); t "a ledger both changed is left as it was, and told" 'has "食い違いを直す" && ! has "fatal" && [ "$(cat "$M/entities/e.md")" = here ] && clean && [ ! -d "$M/.git/rebase-merge" ]'
 git -C "$M" reset -q --hard '@{upstream}'
 
 echo "== memory: interrupted"
-(STUB_HANG=1 exec "$WS" memory import >/dev/null 2>&1) & d=$!; sleep 1; kill -TERM $d; wait $d 2>/dev/null
+(STUB_HANG=1 exec "$WS" memory import >/dev/null 2>&1) & d=$!; n=0; while [ ! -f "$M/records/half.md" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done; kill -TERM $d; wait $d 2>/dev/null
 t "an import that is stopped leaves nothing half done" 'clean && [ ! -f "$M/records/half.md" ] && [ ! -d "$M/.index/ws-import.lock" ]'
+git -C "$M" checkout -q --detach; o=$("$WS" memory import 2>&1); rc=$?; git -C "$M" checkout -q main; t "off any branch, it says so" '[ $rc -ne 0 ] && has "どのブランチにもいません"'
 mkdir -p "$M/.index/ws-import.lock"; echo $$ > "$M/.index/ws-import.lock/pid"
 o=$(WS_MEMORY_WAIT=1 "$WS" memory import 2>&1); rc=$?; t "one import at a time" '[ $rc -ne 0 ] && has "ほかの取り込みが終わらない"'
 (exit 0) & d=$!; wait $d; echo $d > "$M/.index/ws-import.lock/pid"

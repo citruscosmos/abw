@@ -42,7 +42,7 @@ mem_tool() ( # amem|amem-mcp dir argument...
   shift 2
   uv=$(mem_uv) || { echo "エラー: メモリの道具を動かす uv がありません（https://docs.astral.sh/uv/ の手順で入れる）" >&2; exit 127; }
   for v in ${!AMEM_@}; do unset "$v"; done
-  mkdir -p "$dir/records" "$dir/entities" "$dir/journal" || exit 1
+  ! mem_there "$dir" || mkdir -p "$dir/records" "$dir/entities" "$dir/journal" || exit 1
   AMEM_ROOT=$dir exec "$uv" tool run -q --python '>=3.12' --exclude-newer "$MEM_TOOL_DATE" \
     --from "abw-memory[mcp,vector] @ $MEM_TOOL" "$cmd" "$@"
 )
