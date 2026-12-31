@@ -21,6 +21,8 @@ export WS_DATE=2026-01-15
 unset TMUX TMUX_PANE
 export TMUX_TMPDIR=$TMP/tmux; mkdir -p "$TMUX_TMPDIR"
 REAL_GL=$(command -v gitleaks 2>/dev/null || true)
+# the memory has tests of its own, on a copy of its own: beside the others, told at the end
+bash "$SRC/tests/memory.sh" > "$TMP/memory.out" 2>&1 & MEMORY_TESTS=$!
 
 R=$TMP/repo
 mkdir -p "$R"
@@ -2049,6 +2051,10 @@ t "no variable stands right before a letter that is not ASCII (the bash of macOS
 t "no sed takes \\t in a bracket for a tab (on macOS it is a backslash and a t)" '! grep -nE "sed[^|]*\[[^]]*\\\\t" "$SRC/scripts/ws" $(find "$SRC/roles/common" -type f -perm -u+x)'
 ( cd "$TMP" && rm -rf mg && git init -q mg && cd mg && mkdir roles && cp "$SRC/.gitattributes" . && printf 'a\n' > roles/skills-catalog.md && git add -A && git commit -qm base && git checkout -q -b env && printf 'env\n' >> roles/skills-catalog.md && git commit -qam env && git checkout -q main && printf 'up\n' >> roles/skills-catalog.md && git commit -qam up && git checkout -q env && git merge -q main -m m ) >/dev/null 2>&1
 t "taking in abw's updates keeps the lines of both in the catalog" '[ "$(sort "$TMP/mg/roles/skills-catalog.md" | tr "\n" " ")" = "a env up " ]'
+
+wait "$MEMORY_TESTS"; rc=$?
+cat "$TMP/memory.out"
+t "tests/memory.sh passes" '[ $rc -eq 0 ]'
 
 echo "== syntax"
 for f in "$SRC/scripts/ws" "$SRC"/roles/common/harness/claude/hook "$SRC"/roles/common/harness/claude/run "$SRC"/roles/common/harness/claude/link "$SRC"/roles/common/harness/codex/hook "$SRC"/roles/common/harness/codex/run "$SRC"/roles/common/harness/opencode/run "$SRC"/roles/common/harness/antigravity/hook "$SRC"/roles/common/harness/antigravity/link "$SRC"/roles/common/harness/hooklib.sh "$SRC"/roles/common/harness/opencode/link "$SRC"/roles/common/plugins/session-context "$SRC"/roles/common/plugins/redact "$SRC"/roles/common/plugins/split-save "$SRC"/roles/common/plugins/strip-attachments "$SRC"/roles/common/plugins/user-turns "$SRC"/roles/common/plugins/work-state "$SRC"/roles/common/plugins/job "$SRC"/roles/common/plugins/hooks/*.sh "$SRC/tests/run.sh"; do

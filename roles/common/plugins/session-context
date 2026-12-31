@@ -36,6 +36,10 @@ if [ -n "$sid" ] && [ -n "$tp" ]; then
 このセッションの会話記録（session-end で保存に使う）: session_id=$sid transcript_path=$tp"
 fi
 
+mem=$("$here/memory" note)
+[ -n "$mem" ] && msg="$msg
+$mem"
+
 len() { # text -> number of characters
   if command -v jq >/dev/null 2>&1; then
     printf '%s' "$1" | jq -Rs 'length' 2>/dev/null

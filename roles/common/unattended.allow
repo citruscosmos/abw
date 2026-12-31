@@ -34,3 +34,6 @@ run gitleaks git --pre-commit --staged --redact
 # 作業の状態と会話記録
 run .roles/common/plugins/work-state *
 run .roles/common/plugins/hooks/save-transcript.sh *
+
+# 環境のメモリを引く（読むだけのコマンド）
+run .roles/common/plugins/memory *

@@ -32,5 +32,6 @@ description: 作業セッションの終了時に使う。status.md の更新、
 7. `git push` する（リモートがある場合）。
    - non-fast-forward で拒否されたら `git pull --rebase` してから再度 push する。`--force` は絶対に使わない。
    - `.ai/status.md` が競合した場合は、新しい内容を残す形で手作業でマージし、その旨をユーザーに伝える。
-8. `.roles/common/plugins/work-state stop` を実行する。何も表示されなければ、やり残しはない。表示されたものは片付けるか、残す理由を報告に含める。
-9. 結果（コミットハッシュ、push の成否、残課題）を簡潔にユーザーへ報告する。
+8. この環境がメモリを使っていれば（`.roles/common/plugins/memory note` が何か表示する）、`.roles/common/../../scripts/ws memory import .` で、この作業の新しい記録を取り込む。表示された警告は報告に含める。無人のセッションでは飛ばす（作業を閉じるときと振り返りで入る）。
+9. `.roles/common/plugins/work-state stop` を実行する。何も表示されなければ、やり残しはない。表示されたものは片付けるか、残す理由を報告に含める。
+10. 結果（コミットハッシュ、push の成否、残課題）を簡潔にユーザーへ報告する。
