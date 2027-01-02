@@ -5,7 +5,7 @@
 
 # The version of the tool: one commit, and its dependencies as they were on that day, so that a
 # memory works the same on every PC until abw moves both.
-MEM_TOOL=git+https://github.com/citruscosmos/abw-memory@52853c22c19313a1d470a273d83ba132448ad1ce
+MEM_TOOL=git+https://github.com/citruscosmos/abw-memory@5a83e7c348f43ded937f541a51fff600d03c5fb9
 MEM_TOOL_DATE=2026-12-31T00:00:00Z
 
 mem_conf() { # key
